@@ -111,6 +111,46 @@ fn find(read: &[u8], anchor: &[u8], max_mm: u32) -> Option<usize> {
     best.map(|b| b.1)
 }
 
+/// end of the anchor in the read with at most `max` edits (substitutions, insertions,
+/// deletions), the leftmost of the cheapest, if no other place fits nearly as well; for reads whose flank carries an indel, which the
+/// search with mismatches misses (1000G HG02838 C9ORF72: the 6-copy allele has one more C in the
+/// left flank, 11 reads that span it counted 1)
+fn find_edit_end(read: &[u8], anchor: &[u8], max: u32) -> Option<usize> {
+    let m = anchor.len();
+    let mut col: Vec<u32> = (0..=m as u32).collect();
+    let mut ends: Vec<u32> = Vec::with_capacity(read.len());
+    for (j, &c) in read.iter().enumerate() {
+        let mut diag = col[0];
+        col[0] = 0;
+        for i in 1..=m {
+            let up = col[i];
+            col[i] = (diag + (anchor[i - 1] != c) as u32).min(col[i - 1] + 1).min(up + 1);
+            diag = up;
+        }
+        ends.push(col[m]);
+    }
+    let (j, &c) = ends.iter().enumerate().min_by_key(|&(_, &c)| c)?;
+    // a flank that fits as well, or one edit worse, three or more bases away is no anchor: a
+    // flank that repeats itself (AFF2: CCGCCGCCGCCGCC before GCC) fits shifted by a unit
+    // (1000G 200 trios: 9 AFF2 trios lost without this check)
+    if c > max || ends.iter().enumerate().any(|(k, &d)| k.abs_diff(j) >= 3 && d <= c + 1) {
+        return None;
+    }
+    Some(j + 1)
+}
+
+/// start of the anchor in the read with at most `max` edits
+fn find_edit_start(read: &[u8], anchor: &[u8], max: u32) -> Option<usize> {
+    let r: Vec<u8> = read.iter().rev().copied().collect();
+    let a: Vec<u8> = anchor.iter().rev().copied().collect();
+    find_edit_end(&r, &a, max).map(|e| read.len() - e)
+}
+
+/// LOCI_STR_FLANK_EDIT=0 finds a flank only with mismatches, as before
+fn flank_edit() -> bool {
+    std::env::var("LOCI_STR_FLANK_EDIT").map(|v| v != "0").unwrap_or(true)
+}
+
 /// bases of a flank at the end of a read that count as holding the flank, unless they also fit
 /// the repeat (the end of the FMR1 flank, GCGGCAGCG, fits CGG repeats with one mismatch)
 pub const PARTIAL: usize = 8;
@@ -157,8 +197,16 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
     let all_units: Vec<&[u8]> = units.iter().map(|u| u.as_slice()).collect();
     for seq in reads {
         ev.read_len = ev.read_len.max(seq.len());
-        let lp = find(seq, la, FLANK_MISMATCHES).map(|p| p + FLANK);
-        let rp = find(seq, ra, FLANK_MISMATCHES);
+        let mut lp = find(seq, la, FLANK_MISMATCHES).map(|p| p + FLANK);
+        let mut rp = find(seq, ra, FLANK_MISMATCHES);
+        if flank_edit() {
+            if lp.is_none() {
+                lp = find_edit_end(seq, la, 1);
+            }
+            if rp.is_none() {
+                rp = find_edit_start(seq, ra, 1);
+            }
+        }
         if lp.is_some() {
             ev.flank_reads += 1;
         }
@@ -870,6 +918,21 @@ mod tests {
         let v = genotype_pos("C9ORF72", b"GGGGCC", 2, &exact, &bounds, &[], 0, 2, 150, 0, 25.0 / 2.0 / 98.0);
         let ci = v.ci.unwrap();
         assert!(ci[1][1] >= 8, "{ci:?} {:?}", v.genotype);
+    }
+
+    #[test]
+    fn a_flank_with_an_insertion_is_found_once() {
+        // C9ORF72 left flank with one more C, as in the 6-copy allele of 1000G HG02838
+        let la = b"GCCCGCCCCGACCACGCCCC";
+        let read = b"TTGGGCCCGCCCCCGACCACGCCCCGGCCCCGGCCCCTAGCG";
+        assert_eq!(find(read, la, FLANK_MISMATCHES), None);
+        let e = find_edit_end(read, la, 1).unwrap();
+        assert_eq!(&read[e..e + 6], b"GGCCCC");
+        // a flank that repeats itself fits shifted by a unit: no anchor
+        let aff2 = b"CCGCCGCCGCCGCCTGTGCA";
+        let r2 = b"GCCGCCGCCGCCGCCGCCTGTGCGCCGCCGCCGCCGCCTGTGCAGCC";
+        assert_eq!(find_edit_end(r2, aff2, 1), None);
+        assert_eq!(find_edit_start(b"AAAGGCCCCTAGCGCGCGACTCCTGAGTTCAGAT", b"TAGCGCGCGACTCCTGAGTTCCAGA", 1), Some(9));
     }
 
     #[test]

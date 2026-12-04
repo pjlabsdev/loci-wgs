@@ -1,8 +1,8 @@
 variant	tool	genotypes	consistent	inconsistent
 AFF2	loci-wgs	200	188	12
-AR	loci-wgs	200	194	6
+AR	loci-wgs	200	193	7
 ATN1	loci-wgs	200	199	1
-ATXN1	loci-wgs	200	189	11
+ATXN1	loci-wgs	200	190	10
 ATXN10	loci-wgs	200	190	10
 ATXN2	loci-wgs	200	199	1
 ATXN3	loci-wgs	200	179	21
@@ -10,12 +10,12 @@ ATXN7	loci-wgs	200	195	5
 ATXN7_GCC	loci-wgs	200	200	0
 ATXN8OS	loci-wgs	200	193	7
 ATXN8OS_CTA	loci-wgs	200	199	1
-C9ORF72	loci-wgs	200	181	19
+C9ORF72	loci-wgs	200	189	11
 CACNA1A	loci-wgs	200	200	0
 CBL	loci-wgs	200	200	0
-CNBP	loci-wgs	200	176	24
+CNBP	loci-wgs	200	179	21
 CNBP_CA	loci-wgs	200	195	5
-CNBP_CAGA	loci-wgs	200	172	28
+CNBP_CAGA	loci-wgs	200	174	26
 CSTB	loci-wgs	200	199	1
 DIP2B	loci-wgs	200	196	4
 DMPK	loci-wgs	200	200	0
@@ -30,7 +30,7 @@ JPH3	loci-wgs	200	200	0
 NIPA1	loci-wgs	200	200	0
 NOP56	loci-wgs	200	200	0
 NOP56_CGCCTG	loci-wgs	200	200	0
-NOTCH2NL	loci-wgs	199	184	15
+NOTCH2NL	loci-wgs	199	185	14
 PABPN1	loci-wgs	200	200	0
 PHOX2B	loci-wgs	200	199	1
 PPP2R2B	loci-wgs	200	200	0

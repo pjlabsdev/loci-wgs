@@ -228,6 +228,76 @@ fn stutter(c: u32, a: u32) -> f64 {
     (1.0 - NOISE) * s + NOISE / 50.0
 }
 
+/// share of spanning reads one copy and two copies off the allele, per repeat of the built-in
+/// catalog: measured on the development set (1000G, 100 trios, 299 samples; spanning reads of
+/// calls with alleles at least 5 copies apart). TCF4 shows 10.5 % one copy off, most loci under
+/// 1 %; a fixed 8 % made intervals too narrow at TCF4 and too wide elsewhere
+const STUTTER: &[(&str, f64, f64)] = &[
+    ("AFF2", 0.008, 0.002),
+    ("AR", 0.05, 0.0),
+    ("ATN1", 0.002, 0.001),
+    ("ATXN1", 0.01, 0.003),
+    ("ATXN10", 0.011, 0.001),
+    ("ATXN2", 0.002, 0.0),
+    ("ATXN3", 0.004, 0.001),
+    ("ATXN7", 0.021, 0.001),
+    ("ATXN7_GCC", 0.008, 0.002),
+    ("ATXN8OS", 0.009, 0.005),
+    ("ATXN8OS_CTA", 0.009, 0.003),
+    ("C9ORF72", 0.001, 0.001),
+    ("CACNA1A", 0.001, 0.0),
+    ("CBL", 0.002, 0.0),
+    ("CNBP", 0.006, 0.002),
+    ("CNBP_CA", 0.017, 0.009),
+    ("CNBP_CAGA", 0.08, 0.014),
+    ("CSTB", 0.001, 0.0),
+    ("DIP2B", 0.001, 0.0),
+    ("DMPK", 0.001, 0.0),
+    ("FMR1", 0.006, 0.001),
+    ("FXN", 0.021, 0.003),
+    ("FXN_A", 0.018, 0.004),
+    ("GIPC1", 0.003, 0.0),
+    ("GLS", 0.003, 0.0),
+    ("HTT", 0.01, 0.001),
+    ("HTT_CCG", 0.005, 0.0),
+    ("JPH3", 0.002, 0.0),
+    ("NIPA1", 0.001, 0.0),
+    ("NOP56", 0.002, 0.001),
+    ("NOP56_CGCCTG", 0.001, 0.0),
+    ("NOTCH2NL", 0.003, 0.0),
+    ("PABPN1", 0.026, 0.0),
+    ("PHOX2B", 0.0, 0.0),
+    ("PPP2R2B", 0.002, 0.0),
+    ("RFC1", 0.006, 0.004),
+    ("TBP", 0.01, 0.005),
+    ("TCF4", 0.105, 0.04),
+];
+
+/// LOCI_STR_STUTTER=0 uses the same stutter for every repeat, as before
+fn stutter_per_locus() -> bool {
+    std::env::var("LOCI_STR_STUTTER").map(|v| v != "0").unwrap_or(true)
+}
+
+/// one and two copies off, both sides together, for a repeat (floors 1 % and 0.3 %: rare
+/// stutter is still possible); None: the shared model
+fn stutter_rates(id: &str) -> Option<(f64, f64)> {
+    if !stutter_per_locus() {
+        return None;
+    }
+    STUTTER.iter().find(|s| s.0 == id).map(|s| (s.1.max(0.01), s.2.max(0.003)))
+}
+
+/// stutter with measured rates: half of each share on either side, further off falling by 5x
+fn stutter_with(c: u32, a: u32, r: (f64, f64)) -> f64 {
+    let d = c.abs_diff(a);
+    let s = match d {
+        0 => 1.0 - r.0 - r.1,
+        1 => r.0 / 2.0,
+        _ => r.1 / 2.0 * 0.2f64.powi(d as i32 - 2),
+    };
+    (1.0 - NOISE) * s + NOISE / 50.0
+}
+
 /// share of spanning reads that are noise
 pub const NOISE: f64 = 0.03;
 
@@ -439,7 +509,8 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
     }
     let pos: Vec<Positions> = (0..=lmax).map(|l| positions(l, u, r)).collect();
     // chance of one read of each kind and value under one allele, as positions
-    let n_span = |c: u32, l: u32| pos[l as usize].spanning * stutter(c, l);
+    let rates = stutter_rates(id);
+    let n_span = |c: u32, l: u32| pos[l as usize].spanning * rates.map_or_else(|| stutter(c, l), |r| stutter_with(c, l, r));
     let n_bound = |b: u32, l: u32| {
         let p = &pos[l as usize];
         if b < l { p.per_bound } else { p.per_bound * 0.1 * 0.3f64.powi((b - l) as i32) }

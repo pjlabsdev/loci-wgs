@@ -19,6 +19,7 @@ pub const CODES: &[Code] = &[
     Code { code: "LO-E021", what: "earlier result or log not found", cause: "loci-wgs html or diag was given a PREFIX without PREFIX.mt.json / PREFIX.y.json or their run logs", fix: "give the same OUTPREFIX as the run (without .mt.json)" },
     Code { code: "LO-E030", what: "tree or marker data missing", cause: "the folder of the mtDNA tree (tree.xml, weights.txt, rcrs.fasta) or the Y tree and marker list cannot be read", fix: "download the data as described in docs/daten.md and give their paths" },
     Code { code: "LO-E031", what: "too few reads", cause: "chrM has (almost) no usable reads, or chrY has none (a sample without Y chromosome)", fix: "give whole-genome reads; for women the Y part reports no haplogroup" },
+    Code { code: "LO-E032", what: "allele definitions missing", cause: "the folder given with --defs holds no readable PharmCAT allele definition files (GENE_translation.json)", fix: "download the definition files as described in docs/daten.md and give the folder" },
     Code { code: "LO-E099", what: "internal error", cause: "a state the program does not expect (a bug)", fix: "send the diagnostic package (loci-wgs diag PREFIX) with a description to the issue tracker" },
 ];
 

@@ -1,0 +1,330 @@
+//! Star alleles of pharmacogenes (CYP2C19, CYP2C9, DPYD, TPMT, ...): every read over a position of
+//! the allele definitions is compared base by base with each VCF allele placed into the reference
+//! around it, so SNVs, indels and repeat lengths (UGT1A1 TA) are read the same way. From the reads
+//! per allele every position gets genotype likelihoods; the diplotype is the pair of named alleles
+//! that explains them best. Copy-number alleles (gene deletions, hybrids) are not called yet.
+
+pub mod defs;
+
+use crate::input::{self, Region, FLAG_DUP, FLAG_QCFAIL, FLAG_SECONDARY, FLAG_SUPPL};
+use crate::runlog;
+use noodles::sam::alignment::record::cigar::op::Kind;
+use serde::Serialize;
+use serde_json::json;
+
+/// reference bases on each side of a variant that a read must also hold
+pub const FLANK: usize = 12;
+/// reads below this mapping quality are left out (CYP2C9/CYP2C19, CYP3A4/CYP3A5 paralogs)
+pub const MIN_MAPQ: u8 = 10;
+/// chance that a read shows another allele than it carries (sequencing or alignment error)
+pub const READ_ERROR: f64 = 0.02;
+/// a position with fewer reads is reported as low coverage
+pub const MIN_READS: u32 = 5;
+
+pub struct Options<'a> {
+    pub input: &'a str,
+    pub reference: &'a str,
+    pub defs: &'a str,
+    pub genes: Option<Vec<String>>,
+    pub threads: usize,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct VariantObs {
+    pub position: usize,
+    pub rsid: String,
+    pub hgvs: String,
+    pub alleles: Vec<String>,
+    /// reads per VCF allele
+    pub reads: Vec<u32>,
+    /// most likely genotype (VCF allele indices) and its log10 margin over the next
+    pub genotype: [usize; 2],
+    pub quality: f64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Alternative {
+    pub diplotype: [String; 2],
+    /// log10 likelihood below the best
+    pub below_best: f64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct GeneCall {
+    pub gene: String,
+    pub chromosome: String,
+    pub definitions: String,
+    pub diplotype: [String; 2],
+    /// log10 likelihood over the next diplotype that differs
+    pub lod: f64,
+    /// diplotypes that explain the reads as well (phase unknown, or alleles that differ only at
+    /// positions without reads)
+    pub equal: Vec<[String; 2]>,
+    pub alternatives: Vec<Alternative>,
+    /// positions whose reads the diplotype does not explain (a variant no named allele has)
+    pub unexplained: Vec<String>,
+    /// positions with fewer than MIN_READS reads
+    pub low_coverage: Vec<String>,
+    pub variants: Vec<VariantObs>,
+}
+
+#[derive(Serialize)]
+pub struct PgxResult {
+    pub schema: &'static str,
+    pub tool: String,
+    pub definitions: String,
+    pub genes: Vec<GeneCall>,
+}
+
+/// the read bases aligned to the reference stretch [start, end) (0-based), insertions inside it
+/// included; None when the read does not cover it
+fn segment(pos: usize, cigar: &[(Kind, usize)], seq: &[u8], start: usize, end: usize) -> Option<Vec<u8>> {
+    let (mut r, mut q) = (pos, 0usize);
+    let mut out = vec![];
+    for &(k, n) in cigar {
+        match k {
+            Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch => {
+                for _ in 0..n {
+                    if r >= start && r < end {
+                        out.push(*seq.get(q)?);
+                    }
+                    r += 1;
+                    q += 1;
+                }
+            }
+            Kind::Insertion => {
+                if r > start && r < end {
+                    out.extend_from_slice(seq.get(q..q + n)?);
+                }
+                q += n;
+            }
+            Kind::Deletion => r += n,
+            Kind::Skip => {
+                if r < end && r + n > start {
+                    return None;
+                }
+                r += n;
+            }
+            Kind::SoftClip => q += n,
+            _ => {}
+        }
+    }
+    // the read must hold the first and the last base of the stretch
+    let aligned_start = {
+        let mut rr = pos;
+        let mut s = None;
+        for &(k, n) in cigar {
+            if matches!(k, Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch) {
+                s = Some(rr);
+                break;
+            }
+            if matches!(k, Kind::Deletion | Kind::Skip) {
+                rr += n;
+            }
+        }
+        s?
+    };
+    (aligned_start <= start && r >= end).then_some(out)
+}
+
+fn edit(a: &[u8], b: &[u8]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            cur[j] = (prev[j - 1] + (a[i - 1] != b[j - 1]) as usize).min(prev[j] + 1).min(cur[j - 1] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// genotype log10 likelihoods of a position from its reads per allele: gl[a][b]
+fn genotype_lik(reads: &[u32]) -> Vec<Vec<f64>> {
+    let n = reads.len();
+    let p = |k: usize, a: usize| if k == a { 1.0 - READ_ERROR } else { READ_ERROR / (n - 1).max(1) as f64 };
+    (0..n).map(|a| (0..n).map(|b| reads.iter().enumerate().map(|(k, &c)| c as f64 * (0.5 * p(k, a) + 0.5 * p(k, b)).log10()).sum()).collect()).collect()
+}
+
+fn contig_name(h: &input::Header, c: &str) -> Option<String> {
+    let bare = c.trim_start_matches("chr");
+    [format!("chr{bare}"), bare.to_string(), c.to_string()].into_iter().find(|n| h.contigs.iter().any(|x| &x.name == n))
+}
+
+/// one gene: reads per allele at each position, then the diplotype
+/// a kept read: reference start, alignment, bases
+type Kept = (usize, Vec<(Kind, usize)>, Vec<u8>);
+
+fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> GeneCall {
+    // candidate sequences per position: the VCF allele between the reference flanks
+    let mut obs = vec![];
+    for v in &g.variants {
+        let p0 = v.pos - 1;
+        let rl = v.alleles[0].len();
+        let (s, e) = (p0.saturating_sub(FLANK), p0 + rl + FLANK);
+        let mut counts = vec![0u32; v.alleles.len()];
+        if s >= wstart && e <= wstart + refwin.len() {
+            let left = &refwin[s - wstart..p0 - wstart];
+            let right = &refwin[p0 + rl - wstart..e - wstart];
+            let cands: Vec<Vec<u8>> = v.alleles.iter().map(|a| [left, a.as_bytes(), right].concat()).collect();
+            for (pos, cig, seq) in reads {
+                if *pos > s {
+                    continue;
+                }
+                if let Some(seg) = segment(*pos, cig, seq, s, e) {
+                    let d: Vec<usize> = cands.iter().map(|c| edit(&seg, c)).collect();
+                    let m = *d.iter().min().unwrap();
+                    // a read counts for one allele only when it fits that one best
+                    if d.iter().filter(|&&x| x == m).count() == 1 && m <= 2 + seg.len() / 20 {
+                        counts[d.iter().position(|&x| x == m).unwrap()] += 1;
+                    }
+                }
+            }
+        }
+        obs.push(counts);
+    }
+    let gls: Vec<Vec<Vec<f64>>> = obs.iter().map(|c| genotype_lik(c)).collect();
+    // every pair of named alleles: at each position the best genotype the pair allows
+    let na = g.alleles.len();
+    let score = |i: usize, j: usize| -> f64 {
+        let (a, b) = (&g.alleles[i], &g.alleles[j]);
+        gls.iter().enumerate().map(|(v, gl)| a.allows[v].iter().flat_map(|&x| b.allows[v].iter().map(move |&y| gl[x][y])).fold(f64::NEG_INFINITY, f64::max)).sum()
+    };
+    let mut all: Vec<(f64, usize, usize)> = vec![];
+    for i in 0..na {
+        for j in i..na {
+            all.push((score(i, j), i, j));
+        }
+    }
+    // best first; among equals the more specific pair (more defined positions), then by name
+    let spec = |i: usize, j: usize| g.alleles[i].defined + g.alleles[j].defined;
+    all.sort_by(|x, y| y.0.total_cmp(&x.0).then(spec(y.1, y.2).cmp(&spec(x.1, x.2))).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    let name = |i: usize, j: usize| [g.alleles[i].name.clone(), g.alleles[j].name.clone()];
+    let (best_ll, bi, bj) = all.first().copied().unwrap_or((0.0, 0, 0));
+    let tie = 1e-6;
+    let equal: Vec<[String; 2]> = all.iter().skip(1).filter(|x| best_ll - x.0 < tie).take(20).map(|x| name(x.1, x.2)).collect();
+    let next = all.iter().find(|x| best_ll - x.0 >= tie).map(|x| best_ll - x.0).unwrap_or(0.0);
+    let alternatives: Vec<Alternative> = all.iter().filter(|x| best_ll - x.0 >= tie).take(5).map(|x| Alternative { diplotype: name(x.1, x.2), below_best: best_ll - x.0 }).collect();
+    let label = |v: &defs::Variant| if v.rsid.is_empty() { v.hgvs.clone() } else { v.rsid.clone() };
+    let mut unexplained = vec![];
+    let mut low = vec![];
+    let mut variants = vec![];
+    for (v, (c, gl)) in g.variants.iter().zip(obs.iter().zip(&gls)) {
+        let n = gl.len();
+        let mut flat: Vec<(f64, usize, usize)> = (0..n).flat_map(|a| (a..n).map(move |b| (gl[a][b], a, b))).collect();
+        flat.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let (top, a, b) = flat[0];
+        let q = flat.get(1).map(|x| top - x.0).unwrap_or(0.0);
+        if na > 0 {
+            let (x, y) = (&g.alleles[bi], &g.alleles[bj]);
+            let vi = variants.len();
+            let fit = x.allows[vi].iter().flat_map(|&p| y.allows[vi].iter().map(move |&r| gl[p][r])).fold(f64::NEG_INFINITY, f64::max);
+            if top - fit > 2.0 {
+                unexplained.push(label(v));
+            }
+        }
+        if c.iter().sum::<u32>() < MIN_READS {
+            low.push(label(v));
+        }
+        variants.push(VariantObs { position: v.pos, rsid: v.rsid.clone(), hgvs: v.hgvs.clone(), alleles: v.alleles.clone(), reads: c.clone(), genotype: [a, b], quality: q });
+    }
+    GeneCall {
+        gene: g.name.clone(),
+        chromosome: g.chrom.clone(),
+        definitions: g.version.clone(),
+        diplotype: if na > 0 { name(bi, bj) } else { [String::new(), String::new()] },
+        lod: next,
+        equal,
+        alternatives,
+        unexplained,
+        low_coverage: low,
+        variants,
+    }
+}
+
+/// the definition files of a folder (`GENE_translation.json` or `GENE.json`), by gene name
+pub fn load_defs(dir: &str) -> Result<Vec<defs::Gene>, String> {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).map_err(|e| format!("{dir}: {e}"))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    files.sort();
+    let mut genes = vec![];
+    for f in files {
+        let t = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        genes.push(defs::parse(&t).map_err(|e| format!("{}: {e}", f.display()))?);
+    }
+    if genes.is_empty() {
+        return Err(format!("{dir}: no allele definition files (*.json)"));
+    }
+    Ok(genes)
+}
+
+pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
+    let mut genes = load_defs(o.defs).map_err(|e| ("LO-E032", e))?;
+    if let Some(want) = &o.genes {
+        genes.retain(|g| want.iter().any(|w| w.eq_ignore_ascii_case(&g.name)));
+    }
+    let h = input::header(o.input, Some(o.reference)).map_err(|e| input::fail_code(o.input, Some(o.reference), e))?;
+    let mut regions = vec![];
+    for g in &genes {
+        let n = contig_name(&h, &g.chrom).ok_or_else(|| ("LO-E019", format!("{}: contig {} not in the input", g.name, g.chrom)))?;
+        let lo = g.variants.iter().map(|v| v.pos).min().unwrap_or(1) - 1;
+        let hi = g.variants.iter().map(|v| v.pos + v.alleles[0].len()).max().unwrap_or(1);
+        regions.push(Region { contig: n, start: lo.saturating_sub(200), end: hi + 200 });
+    }
+    let step = runlog::begin("pgx_reads");
+    let rids: Vec<usize> = regions.iter().map(|rg| h.contigs.iter().position(|c| c.name == rg.contig).unwrap_or(usize::MAX)).collect();
+    let mut per: Vec<Vec<Kept>> = vec![vec![]; genes.len()];
+    let (mut dropped, mut low_mapq) = (0u64, 0u64);
+    let seen = input::for_each_read_in(o.input, Some(o.reference), &regions, o.threads, |r| {
+        if r.flags & (FLAG_SECONDARY | FLAG_SUPPL | FLAG_DUP | FLAG_QCFAIL) != 0 {
+            dropped += 1;
+            return;
+        }
+        if r.mapq < MIN_MAPQ {
+            low_mapq += 1;
+            return;
+        }
+        let span: usize = r.cigar.iter().filter(|(k, _)| matches!(k, Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch | Kind::Deletion)).map(|x| x.1).sum();
+        for (i, rg) in regions.iter().enumerate() {
+            if r.rid == rids[i] && r.pos < rg.end && r.pos + span.max(1) > rg.start {
+                per[i].push((r.pos, r.cigar.clone(), r.seq.to_ascii_uppercase()));
+            }
+        }
+    })
+    .map_err(|e| input::fail_code(o.input, Some(o.reference), e))?;
+    step.end(json!({"records": seen, "dropped_secondary_supplementary_duplicate_qcfail": dropped, "dropped_low_mapq": low_mapq, "reads_per_gene": per.iter().map(|v| v.len()).collect::<Vec<_>>()}));
+    let step = runlog::begin("pgx_call");
+    let mut out = vec![];
+    for ((g, rg), reads) in genes.iter().zip(&regions).zip(&per) {
+        let ws = rg.start.saturating_sub(FLANK + 50);
+        let w = input::fasta_region(o.reference, &rg.contig, ws, rg.end + FLANK + 50).map_err(|e| ("LO-E017", format!("{}: {e}", o.reference)))?;
+        let c = call_gene(g, reads, &w, ws);
+        runlog::trace(&g.name, "diplotype", json!({"diplotype": c.diplotype, "lod": c.lod, "equal": c.equal, "unexplained": c.unexplained}));
+        if !c.equal.is_empty() {
+            runlog::decision("pgx_call", &g.name, &c.diplotype.join("/"), "diplotypes that explain the reads equally: the one with more defined positions", json!({"equal": c.equal}));
+        }
+        out.push(c);
+    }
+    step.end(json!({"genes": out.len()}));
+    let version = genes.iter().map(|g| g.version.clone()).max().unwrap_or_default();
+    Ok(PgxResult { schema: "genome.loci-wgs.pgx.v1", tool: format!("loci-wgs {}", env!("CARGO_PKG_VERSION")), definitions: format!("PharmCAT allele definitions {version} ({})", o.defs), genes: out })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_bases_over_an_indel() {
+        // reference ACGTTTGCA, read with one T deleted: 3M 1D 5M from position 0
+        let cig = vec![(Kind::Match, 3), (Kind::Deletion, 1), (Kind::Match, 5)];
+        assert_eq!(segment(0, &cig, b"ACGTTGCA", 1, 8).unwrap(), b"CGTTGC".to_vec());
+        assert_eq!(segment(2, &cig, b"ACGTTGCA", 1, 8), None);
+        let ins = vec![(Kind::Match, 4), (Kind::Insertion, 2), (Kind::Match, 4)];
+        assert_eq!(segment(0, &ins, b"ACGTAATTGC", 2, 6).unwrap(), b"GTAATT".to_vec());
+        assert_eq!(edit(b"GTAATT", b"GTTT"), 2);
+        // 10 reads of each allele: heterozygous
+        let gl = genotype_lik(&[10, 10]);
+        assert!(gl[0][1] > gl[0][0] + 5.0 && gl[0][1] > gl[1][1] + 5.0);
+    }
+}

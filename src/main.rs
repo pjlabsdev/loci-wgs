@@ -7,6 +7,7 @@ use serde_json::json;
 const USAGE: &str = "loci-wgs mt INPUT.bam|INPUT.cram TREE_DIR OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
   loci-wgs y INPUT.bam|INPUT.cram TREE.json POSITIONS.txt OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
   loci-wgs repeats INPUT.bam|INPUT.cram OUTPREFIX --ref REF.fa [--catalog CATALOG.json] [--sex male|female] [-t N]
+  loci-wgs pgx INPUT.bam|INPUT.cram DEFS_DIR OUTPREFIX --ref REF.fa [--genes CYP2C19,CYP2C9] [-t N]
   loci-wgs html PREFIX
   loci-wgs diag PREFIX
   loci-wgs mcp   (MCP server on stdio)";
@@ -19,6 +20,7 @@ fn main() {
         Some("mt") => run_mt(&args[1..]),
         Some("y") => run_y(&args[1..]),
         Some("repeats") => run_repeats(&args[1..]),
+        Some("pgx") => run_pgx(&args[1..]),
         Some("html") => lociwgs::html::run(&args[1..]),
         Some("diag") => runlog::diag(&args[1..]),
         Some("mcp") => lociwgs::mcp::run(),
@@ -33,7 +35,7 @@ fn opt(args: &[String], key: &str) -> Option<String> {
     args.iter().position(|a| a == key).and_then(|i| args.get(i + 1)).cloned()
 }
 
-const VALUED: &[&str] = &["--catalog", "--sex", "--ref", "-t", "--threads", "--min-mapq", "--min-baseq", "--trace"];
+const VALUED: &[&str] = &["--genes", "--catalog", "--sex", "--ref", "-t", "--threads", "--min-mapq", "--min-baseq", "--trace"];
 
 fn positional(args: &[String]) -> Vec<&String> {
     let mut v = Vec::new();
@@ -156,6 +158,29 @@ fn run_repeats(args: &[String]) {
     out.push(write(&format!("{prefix}.repeats.tsv"), &tsv));
     page(prefix, &mut out);
     eprintln!("{name}: {} repeat loci, sex {} ({}), {:.1} s", r.loci.len(), r.sex, r.sex_from, runlog::secs());
+    runlog::finish(true, out);
+}
+
+fn run_pgx(args: &[String]) {
+    let pos = positional(args);
+    if pos.len() < 3 {
+        fail("LO-E001", &format!("usage:\n  {USAGE}"));
+    }
+    let (input, defs, prefix) = (pos[0].as_str(), pos[1].as_str(), pos[2].as_str());
+    let reference = opt(args, "--ref").unwrap_or_else(|| fail("LO-E017", "the pharmacogenes need the reference FASTA (--ref) around each position"));
+    let genes: Option<Vec<String>> = opt(args, "--genes").map(|g| g.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect());
+    let t = threads(args);
+    start_log(prefix, "pgx", args, json!({"threads": t, "genes": genes.clone().map(|g| g.join(",")).unwrap_or("all in DEFS_DIR".into()), "flank": lociwgs::pgx::FLANK, "min_mapq": lociwgs::pgx::MIN_MAPQ, "read_error": lociwgs::pgx::READ_ERROR}), &[input], Some(&reference));
+    let o = lociwgs::pgx::Options { input, reference: &reference, defs, genes, threads: t };
+    let r = lociwgs::pgx::run(&o).unwrap_or_else(|(c, m)| fail(c, &m));
+    let name = sample_name(prefix);
+    let mut out = vec![write(&format!("{prefix}.pgx.json"), &serde_json::to_string_pretty(&r).unwrap())];
+    let mut tsv = String::from("sample\tgene\tdiplotype\tlod\tequal_diplotypes\tunexplained\tlow_coverage_positions\n");
+    for g in &r.genes {
+        tsv.push_str(&format!("{name}\t{}\t{}\t{:.1}\t{}\t{}\t{}\n", g.gene, g.diplotype.join("/"), g.lod, g.equal.iter().map(|d| d.join("/")).collect::<Vec<_>>().join(","), g.unexplained.join(","), g.low_coverage.len()));
+    }
+    out.push(write(&format!("{prefix}.pgx.tsv"), &tsv));
+    eprintln!("{name}: {} pharmacogenes, {:.1} s", r.genes.len(), runlog::secs());
     runlog::finish(true, out);
 }
 

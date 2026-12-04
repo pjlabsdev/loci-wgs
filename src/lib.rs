@@ -7,6 +7,7 @@ pub mod html;
 pub mod input;
 pub mod mcp;
 pub mod mt;
+pub mod pgx;
 pub mod pileup;
 pub mod repeats;
 pub mod runlog;

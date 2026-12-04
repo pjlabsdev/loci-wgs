@@ -67,3 +67,11 @@ loci-wgs mcp
 ```
 
 Starts the [MCP server](mcp.md) on standard input and output.
+
+## loci-wgs pgx
+
+```
+loci-wgs pgx INPUT.bam|INPUT.cram DEFS_DIR OUTPREFIX --ref REF.fa [--genes CYP2C19,CYP2C9] [-t N]
+```
+
+Star alleles of pharmacogenes from the allele definition files of PharmCAT in `DEFS_DIR` (`GENE_translation.json`; CYP2B6, CYP2C19, CYP2C9, CYP3A4, CYP3A5, CYP4F2, DPYD, G6PD, NAT2, NUDT15, SLCO1B1, TPMT, UGT1A1, VKORC1 and others). Every read over a defined position is compared with each allele placed between the reference bases around it (SNVs, indels and the UGT1A1 TA repeat alike); the diplotype is the pair of named alleles that explains the reads best, diplotypes that explain them equally are listed. Writes `OUTPREFIX.pgx.json`, `.pgx.tsv` and the run log. In development: CYP2D6 and other copy-number alleles are not called; not yet compared with Aldy.

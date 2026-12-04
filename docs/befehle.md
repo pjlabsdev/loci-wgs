@@ -34,7 +34,7 @@ Y haplogroup from the state of every known Y-SNP. `TREE.json` and `POSITIONS.txt
 loci-wgs diag PREFIX
 ```
 
-Packs the run log and the program version into `PREFIX.diag.tar` for a bug report. No reads and no results are included.
+Packs the run logs (`PREFIX.mt.log.*`, `PREFIX.y.log.*`, as far as they exist) and the program version into `PREFIX.diag.tar` for a bug report. No reads and no results are included.
 
 ## loci-wgs mcp
 

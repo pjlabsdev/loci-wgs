@@ -1,6 +1,6 @@
 # Run log
 
-Every run writes `PREFIX.log.jsonl` (one JSON event per line, schema `genome.log.v1`) and `PREFIX.log.txt` (the same for people), line by line at once, so that an interrupted run stays readable. The log never holds read sequences or base qualities.
+Every run writes `PREFIX.mt.log.jsonl` or `PREFIX.y.log.jsonl` (one JSON event per line, schema `genome.log.v1`; one log per part, so both can share a prefix) and the same as `.log.txt` for people, line by line at once, so that an interrupted run stays readable. The log never holds read sequences or base qualities.
 
 | kind | content |
 |---|---|

@@ -31,12 +31,16 @@ const EXTS: &[(&str, &str)] = &[
     ("mt.hsd", "text/tab-separated-values"),
     ("y.json", "application/json"),
     ("y.tsv", "text/tab-separated-values"),
-    ("log.jsonl", "application/jsonl"),
-    ("log.txt", "text/plain"),
+    ("mt.log.jsonl", "application/jsonl"),
+    ("mt.log.txt", "text/plain"),
+    ("y.log.jsonl", "application/jsonl"),
+    ("y.log.txt", "text/plain"),
+    ("html", "text/html"),
 ];
 
 struct Run {
     prefix: String,
+    part: String,
     child: Child,
     cancelled: bool,
 }
@@ -55,7 +59,7 @@ fn tools() -> Value {
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}},
         {"name": "run_status", "title": "Status and progress of a run",
          "description": "State (running, finished, failed, interrupted, cancelled), last step, progress, and the error with its code if the run failed. Give run_id, or prefix for any run with a log.",
-         "inputSchema": s(json!({"run_id": {"type": "string"}, "prefix": {"type": "string"}}), &[]),
+         "inputSchema": s(json!({"run_id": {"type": "string"}, "prefix": {"type": "string"}, "part": {"type": "string", "enum": ["mt", "y"]}}), &[]),
          "annotations": {"readOnlyHint": true, "openWorldHint": false}},
         {"name": "run_cancel", "title": "Stop a run",
          "description": "Stops a run that this server started. Its partial files stay; the log ends without end_run.",
@@ -66,12 +70,12 @@ fn tools() -> Value {
          "inputSchema": s(json!({"prefix": {"type": "string"}, "part": {"type": "string", "enum": ["mt", "y"]}}), &["prefix", "part"]),
          "annotations": {"readOnlyHint": true, "openWorldHint": false}},
         {"name": "log_read", "title": "Read and filter the run log",
-         "description": "Events of PREFIX.log.jsonl (schema genome.log.v1), filtered by kind (header, begin, end, progress, decision, trace, note, warn, error, end_run), step, text contained, and events after a sequence number. At most limit events (default 200), the last ones when more match.",
-         "inputSchema": s(json!({"prefix": {"type": "string"}, "kind": {"type": "string"}, "step": {"type": "string"}, "contains": {"type": "string"}, "after_seq": {"type": "integer"}, "limit": {"type": "integer"}}), &["prefix"]),
+         "description": "Events of the run log PREFIX.mt.log.jsonl or PREFIX.y.log.jsonl (part mt or y; without part the first that exists; schema genome.log.v1), filtered by kind (header, begin, end, progress, decision, trace, note, warn, error, end_run), step, text contained, and events after a sequence number. At most limit events (default 200), the last ones when more match.",
+         "inputSchema": s(json!({"prefix": {"type": "string"}, "part": {"type": "string", "enum": ["mt", "y"]}, "kind": {"type": "string"}, "step": {"type": "string"}, "contains": {"type": "string"}, "after_seq": {"type": "integer"}, "limit": {"type": "integer"}}), &["prefix"]),
          "annotations": {"readOnlyHint": true, "openWorldHint": false}},
         {"name": "explain", "title": "Explain a result",
          "description": "Everything the run recorded about one subject: haplogroup (the decision with score, the runner-up, missing and extra polymorphisms or markers), notation (alignment rules applied), or a traced polymorphism/marker: decisions with reason and values, trace events and errors.",
-         "inputSchema": s(json!({"prefix": {"type": "string"}, "subject": {"type": "string", "description": "haplogroup, notation, or a traced subject such as 16189C"}}), &["prefix", "subject"]),
+         "inputSchema": s(json!({"prefix": {"type": "string"}, "part": {"type": "string", "enum": ["mt", "y"]}, "subject": {"type": "string", "description": "haplogroup, notation, or a traced subject such as 16189C"}}), &["prefix", "subject"]),
          "annotations": {"readOnlyHint": true, "openWorldHint": false}},
         {"name": "version", "title": "Program version",
          "description": "Version and commit of loci-wgs and the schemas it writes.",
@@ -80,8 +84,17 @@ fn tools() -> Value {
     ])
 }
 
-fn read_log(prefix: &str) -> Result<Vec<Value>, String> {
-    let p = format!("{prefix}.log.jsonl");
+/// each part writes its own log: PREFIX.mt.log.jsonl, PREFIX.y.log.jsonl; without a part the
+/// first that exists
+fn log_path(prefix: &str, part: Option<&str>) -> String {
+    match part {
+        Some(p) => format!("{prefix}.{p}.log.jsonl"),
+        None => ["mt", "y"].iter().map(|p| format!("{prefix}.{p}.log.jsonl")).find(|f| std::path::Path::new(f).is_file()).unwrap_or(format!("{prefix}.mt.log.jsonl")),
+    }
+}
+
+fn read_log(prefix: &str, part: Option<&str>) -> Result<Vec<Value>, String> {
+    let p = log_path(prefix, part);
     let s = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
     Ok(s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
 }
@@ -91,8 +104,8 @@ fn str_arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
 }
 
 impl Server {
-    fn status_of(&mut self, run_id: Option<&str>, prefix: Option<&str>) -> Result<Value, String> {
-        let (prefix, mut state) = match run_id {
+    fn status_of(&mut self, run_id: Option<&str>, prefix: Option<&str>, part: Option<&str>) -> Result<Value, String> {
+        let (prefix, part, mut state) = match run_id {
             Some(id) => {
                 let r = self.runs.get_mut(id).ok_or(format!("unknown run_id {id}"))?;
                 let st = match r.child.try_wait() {
@@ -102,11 +115,11 @@ impl Server {
                     Ok(Some(_)) => "failed",
                     Err(_) => "unknown",
                 };
-                (r.prefix.clone(), Some(st))
+                (r.prefix.clone(), Some(r.part.clone()), Some(st))
             }
-            None => (prefix.ok_or("give run_id or prefix")?.to_string(), None),
+            None => (prefix.ok_or("give run_id or prefix")?.to_string(), part.map(|p| p.to_string()), None),
         };
-        let ev = read_log(&prefix).unwrap_or_default();
+        let ev = read_log(&prefix, part.as_deref()).unwrap_or_default();
         let last = |k: &str| ev.iter().rev().find(|e| e["kind"] == k).cloned();
         let err = last("error");
         let end = last("end_run");
@@ -144,10 +157,10 @@ impl Server {
                 let child = Command::new(exe).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
                 self.next += 1;
                 let id = format!("run{}", self.next);
-                self.runs.insert(id.clone(), Run { prefix: prefix.into(), child, cancelled: false });
-                Ok(json!({"run_id": id, "prefix": prefix, "log": format!("{prefix}.log.jsonl")}))
+                self.runs.insert(id.clone(), Run { prefix: prefix.into(), part: part.into(), child, cancelled: false });
+                Ok(json!({"run_id": id, "prefix": prefix, "log": format!("{prefix}.{part}.log.jsonl")}))
             }
-            "run_status" => self.status_of(str_arg(a, "run_id"), str_arg(a, "prefix")),
+            "run_status" => self.status_of(str_arg(a, "run_id"), str_arg(a, "prefix"), str_arg(a, "part")),
             "run_cancel" => {
                 let id = str_arg(a, "run_id").ok_or("run_id missing")?;
                 let r = self.runs.get_mut(id).ok_or(format!("unknown run_id {id}"))?;
@@ -170,7 +183,7 @@ impl Server {
             }
             "log_read" => {
                 let prefix = str_arg(a, "prefix").ok_or("prefix missing")?;
-                let ev = read_log(prefix)?;
+                let ev = read_log(prefix, str_arg(a, "part"))?;
                 let limit = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
                 let after = a.get("after_seq").and_then(|v| v.as_u64()).unwrap_or(0);
                 let (kind, step, contains) = (str_arg(a, "kind"), str_arg(a, "step"), str_arg(a, "contains"));
@@ -187,7 +200,7 @@ impl Server {
             "explain" => {
                 let prefix = str_arg(a, "prefix").ok_or("prefix missing")?;
                 let g = str_arg(a, "subject").ok_or("subject missing")?;
-                let ev = read_log(prefix)?;
+                let ev = read_log(prefix, str_arg(a, "part"))?;
                 let key = g.to_ascii_lowercase().replace('-', "");
                 let mine = |e: &&Value| {
                     let sub = e["subject"].as_str().unwrap_or("").to_ascii_lowercase().replace('-', "");

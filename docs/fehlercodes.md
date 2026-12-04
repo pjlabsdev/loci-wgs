@@ -1,6 +1,6 @@
 # Error codes
 
-Every way loci-wgs can stop with an error has a fixed code. It is printed on stderr and written to the run log (`PREFIX.log.jsonl`, event `error`). A code keeps its meaning; new cases get new numbers.
+Every way loci-wgs can stop with an error has a fixed code. It is printed on stderr and written to the run log (`PREFIX.mt.log.jsonl` or `PREFIX.y.log.jsonl`, event `error`). A code keeps its meaning; new cases get new numbers.
 
 | code | what | cause | what to do |
 |---|---|---|---|

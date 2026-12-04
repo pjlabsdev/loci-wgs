@@ -60,8 +60,9 @@ fn filters(args: &[String]) -> Filters {
 
 /// open the run log next to the results and write its header
 fn start_log(prefix: &str, mode: &str, args: &[String], params: serde_json::Value, inputs: &[&str], reference: Option<&str>) {
-    if let Err(e) = runlog::start(prefix) {
-        fail("LO-E020", &format!("{prefix}.log.jsonl: {e}"));
+    // one log per part, so that mt and y can share the prefix
+    if let Err(e) = runlog::start(&format!("{prefix}.{mode}")) {
+        fail("LO-E020", &format!("{prefix}.{mode}.log.jsonl: {e}"));
     }
     let trace: Vec<String> = opt(args, "--trace").or_else(|| std::env::var("LOCI_TRACE").ok()).map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     runlog::set_trace(trace);

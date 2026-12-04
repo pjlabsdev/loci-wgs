@@ -27,7 +27,7 @@ pub fn secs() -> f64 {
     T0.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
-/// open PREFIX.log.jsonl and PREFIX.log.txt (replacing older ones)
+/// open PREFIX.log.jsonl and PREFIX.log.txt (replacing older ones); loci-wgs passes PREFIX.mt or PREFIX.y
 pub fn start(prefix: &str) -> std::io::Result<()> {
     secs();
     let json = std::fs::File::create(format!("{prefix}.log.jsonl"))?;
@@ -217,14 +217,18 @@ pub fn finish(ok: bool, outputs: Vec<String>) {
 /// no reads, for a bug report
 pub fn diag(args: &[String]) {
     let Some(prefix) = args.first() else { crate::errors::fail("LO-E001", "usage: loci-wgs diag PREFIX") };
-    let prefix = prefix.trim_end_matches(".json").trim_end_matches(".log.jsonl");
+    let prefix = prefix.trim_end_matches(".json").trim_end_matches(".log.jsonl").trim_end_matches(".mt").trim_end_matches(".y");
     let mut files: Vec<(String, Vec<u8>)> = vec![];
-    for ext in ["log.jsonl", "log.txt"] {
-        let p = format!("{prefix}.{ext}");
-        match std::fs::read(&p) {
-            Ok(b) => files.push((format!("diag.{ext}"), b)),
-            Err(e) => crate::errors::fail("LO-E021", &format!("{p}: {e}")),
+    // the logs of both parts, as far as they were run
+    for part in ["mt", "y"] {
+        for ext in ["log.jsonl", "log.txt"] {
+            if let Ok(b) = std::fs::read(format!("{prefix}.{part}.{ext}")) {
+                files.push((format!("diag.{part}.{ext}"), b));
+            }
         }
+    }
+    if files.is_empty() {
+        crate::errors::fail("LO-E021", &format!("{prefix}.mt.log.jsonl, {prefix}.y.log.jsonl: no run log found"));
     }
     let ver = format!("loci-wgs {}\ncommit {}\nos {} {}\n", env!("CARGO_PKG_VERSION"), option_env!("LOCI_WGS_COMMIT").unwrap_or("unknown"), std::env::consts::OS, std::env::consts::ARCH);
     files.push(("version.txt".into(), ver.into_bytes()));

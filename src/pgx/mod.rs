@@ -18,6 +18,8 @@ pub const FLANK: usize = 12;
 pub const MIN_MAPQ: u8 = 10;
 /// chance that a read shows another allele than it carries (sequencing or alignment error)
 pub const READ_ERROR: f64 = 0.02;
+/// genes whose named alleles are single variants that combine on one chromosome (as PharmCAT)
+pub const COMBINATION: &[&str] = &["CACNA1S", "CFTR", "DPYD", "RYR1"];
 /// a position with fewer reads is reported as low coverage
 pub const MIN_READS: u32 = 5;
 
@@ -52,6 +54,10 @@ pub struct Alternative {
 #[derive(Serialize, Clone, Debug)]
 pub struct GeneCall {
     pub gene: String,
+    /// alleles of single variants that may lie together on one chromosome (DPYD and the genes
+    /// PharmCAT reports per variant): the first allele lists the variants on both chromosomes, the
+    /// second also those on one (their phase is unknown)
+    pub combination: bool,
     pub chromosome: String,
     pub definitions: String,
     pub diplotype: [String; 2],
@@ -229,12 +235,35 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
         }
         variants.push(VariantObs { position: v.pos, rsid: v.rsid.clone(), hgvs: v.hgvs.clone(), alleles: v.alleles.clone(), reads: c.clone(), genotype: [a, b], quality: q });
     }
+    let combination = COMBINATION.contains(&g.name.as_str());
+    let (mut diplotype, mut lod, mut equal, mut alternatives) = (if na > 0 { name(bi, bj) } else { [String::new(), String::new()] }, next, equal, alternatives);
+    if combination {
+        let (mut hom, mut het) = (vec![], vec![]);
+        let mut q = f64::INFINITY;
+        for a in g.alleles.iter().filter(|a| !a.reference) {
+            // the variant this allele is named for and its alternative allele
+            let Some((vi, alt)) = a.allows.iter().enumerate().find_map(|(i, x)| (x.len() == 1 && x[0] != 0).then(|| (i, x[0]))) else { continue };
+            let gt = variants[vi].genotype;
+            q = q.min(variants[vi].quality);
+            match gt.iter().filter(|&&x| x == alt).count() {
+                2 => hom.push(a.name.clone()),
+                1 => het.push(a.name.clone()),
+                _ => {}
+            }
+        }
+        let join = |v: &[String]| if v.is_empty() { "Reference".to_string() } else { v.join(" + ") };
+        diplotype = [join(&hom), join(&[hom.clone(), het].concat())];
+        lod = if q.is_finite() { q } else { 0.0 };
+        equal = vec![];
+        alternatives = vec![];
+    }
     GeneCall {
         gene: g.name.clone(),
+        combination,
         chromosome: g.chrom.clone(),
         definitions: g.version.clone(),
-        diplotype: if na > 0 { name(bi, bj) } else { [String::new(), String::new()] },
-        lod: next,
+        diplotype,
+        lod,
         equal,
         alternatives,
         unexplained,

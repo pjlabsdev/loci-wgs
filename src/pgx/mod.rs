@@ -439,6 +439,11 @@ pub fn load_defs(dir: &str) -> Result<Vec<defs::Gene>, String> {
     let mut genes = vec![];
     for f in files {
         let t = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        // PharmCAT ships other JSON beside the definitions (exemptions.json, summary files):
+        // only files with named alleles are definitions
+        if serde_json::from_str::<serde_json::Value>(&t).ok().is_some_and(|v| v.get("namedAlleles").is_none()) {
+            continue;
+        }
         genes.push(defs::parse(&t).map_err(|e| format!("{}: {e}", f.display()))?);
     }
     if genes.is_empty() {
@@ -528,6 +533,16 @@ mod tests {
         // an allele that needs the alt where the reads show none is not helped
         let gl = genotype_lik(&[30, 0], READ_ERROR);
         assert_eq!(novel_gain(&gl, &[1], &[0]), 0.0);
+    }
+
+    #[test]
+    fn other_json_beside_the_definitions_is_left_out() {
+        let d = std::env::temp_dir().join(format!("loci-defs-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("exemptions.json"), r#"[{"gene":"CYP2D6"}]"#).unwrap();
+        let e = load_defs(d.to_str().unwrap()).unwrap_err();
+        assert!(e.contains("no allele definition files"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

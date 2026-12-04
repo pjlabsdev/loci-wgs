@@ -42,3 +42,16 @@ One line: sample, haplogroup, score, markers covered, derived, ancestral, confli
 
 The result page of both parts, built only from the files above and the run logs: tab *Result* with the haplogroups, the mtDNA figure (variants over the depth), the path in the tree with found and missing polymorphisms, the heteroplasmies with their 95 % interval and the Y markers per node of the path; tab *Details* with all variants, the hard regions read as sequences, the next haplogroups, the Y markers against the path, the reads, the decisions of the program and the parameters. German and English; switches work without JavaScript; prints with page numbers.
 
+
+## Repeats: PREFIX.repeats.json and PREFIX.repeats.tsv
+
+Schema `genome.loci-wgs.repeats.v1`: catalog, sex (and where it came from), and per locus the contig, the reference start and end of its repeats, the ploidy, the reads holding the left flank (`flank_depth`) and per repeat:
+
+- `genotype`: copies of the unit per allele (one allele on chrY and on chrX in men)
+- `evidence`: `spanning` (every allele seen whole in reads), `flanking` (an allele longer than the spanning reads, from reads that hold one flank) or `in_repeat` (with reads inside the repeat)
+- `support`: spanning reads per allele; `reads`: spanning, flanking and inside reads used
+- `spanning_copies` and `flanking_copies`: copies per read (flanking reads give lower bounds)
+- `lod`: log10 likelihood of the genotype over the next best
+- `ci`: per allele the copies within 95 % (0.83 log10 units) of the best, the other allele kept; wide for alleles seen only in flanking reads (not written with `LOCI_STR_POS=0`)
+
+The TSV holds one line per repeat: sample, locus, variant, unit, reference copies, genotype, evidence and the three read counts.

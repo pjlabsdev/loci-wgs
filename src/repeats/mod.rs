@@ -54,6 +54,9 @@ pub struct VariantCall {
     pub flanking_copies: BTreeMap<u32, u32>,
     /// log10 likelihood of the genotype over the next best
     pub lod: f64,
+    /// per allele the copies within 0.83 log10 units (95 %) of the best, the other allele kept
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci: Option<Vec<[u32; 2]>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -290,6 +293,7 @@ fn genotype(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32
         spanning_copies: sp,
         flanking_copies: fl,
         lod,
+        ci: None,
     }
 }
 
@@ -426,6 +430,21 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
         }
     }
     let g = best.1;
+    // 95 % interval per allele: chi-square 3.84 / 2 in ln = 0.83 in log10
+    let ci: Vec<[u32; 2]> = (0..g.len())
+        .map(|i| {
+            let inside: Vec<u32> = allowed
+                .iter()
+                .copied()
+                .filter(|&l| {
+                    let mut h = g.clone();
+                    h[i] = l;
+                    ll(&h) >= best.0 - 0.83
+                })
+                .collect();
+            [inside.first().copied().unwrap_or(g[i]).min(g[i]), inside.last().copied().unwrap_or(g[i]).max(g[i])]
+        })
+        .collect();
     let evidence = if g.iter().all(|a| sp.get(a).is_some_and(|&n| n > 0)) {
         "spanning"
     } else if irr > 0 && g.iter().any(|&a| pos[a as usize].inside > 0.0) {
@@ -446,6 +465,7 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
         spanning_copies: sp,
         flanking_copies: fl,
         lod,
+        ci: Some(ci),
     }
 }
 
@@ -559,6 +579,7 @@ mod tests {
         let dens = 31.0 / 2.0 / 130.0;
         let v = genotype_pos("TBP", b"GCA", 37, &exact, &bounds, 0, 2, 150, 0, dens);
         assert_eq!(v.genotype, vec![32, 34]);
+        assert!(v.ci.as_ref().is_some_and(|c| c[0][0] <= 32 && c[1][1] >= 34));
         assert_eq!(genotype("TBP", b"GCA", 37, &exact, &bounds, 0, 2, dens, 150).genotype, vec![32, 32]);
         // a noise allele with 2 of 30 spanning reads stays out (ATXN7)
         let mut e = vec![10; 26];

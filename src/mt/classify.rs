@@ -47,7 +47,11 @@ impl Profile {
 
 pub fn classify(tree: &Tree, prof: &Profile, keep: usize) -> Classification {
     let usable = |p: &str| !tree.hotspots.contains(p) && prof.in_range(p);
-    let sample_w: f64 = prof.polys.iter().filter(|p| usable(p)).map(|p| tree.weight(p)).sum();
+    // summed in a fixed order: the set's own order changes from run to run, and with it the
+    // last digits of the sum (1000G HG01049: 661.7000000000002 vs 661.6999999999999)
+    let mut used: Vec<&String> = prof.polys.iter().filter(|p| usable(p)).collect();
+    used.sort();
+    let sample_w: f64 = used.iter().map(|p| tree.weight(p)).sum();
     let mut hits: Vec<(usize, Hit)> = Vec::new();
     // depth-first over the tree, carrying the sums of the parent (root excluded, as in Haplogrep)
     let root = 0usize;

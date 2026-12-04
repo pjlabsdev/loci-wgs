@@ -192,6 +192,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_STUTTER", "1 (0: the same stutter for every repeat instead of the rates measured per repeat)"),
     ("LOCI_STR_FOREIGN", "1 (0: flanking reads count alike whatever their sequence; 1: at a single repeat, flanking reads that fit no spanning read come from an allele no read spans)"),
     ("LOCI_STR_FEW_SPAN", "1 (0: the 95 % interval threshold is 0.83 log10 for every call; 1: a homozygous call from n <= 4 spanning reads adds n log10 2 for the other allele)"),
+    ("LOCI_STR_TIE_ORDER", "1 (0: a stretch read backwards prefers copies in the later repeats on a tie; 1: in the earlier, as reads read forwards)"),
     ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_PGX_INDEL_ERR", "1 (0: read error 2 % at every position; 1: 6 % at indels whose alleles differ in length)"),
     ("LOCI_PGX_NOVEL", "1 (0: every alt read the pair does not carry costs the read error; 1: a variant no named allele of the pair carries costs at most 5 log10)"),

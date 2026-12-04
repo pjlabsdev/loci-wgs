@@ -93,11 +93,25 @@ const INF: u32 = u32::MAX / 4;
 
 /// cheaper, or as cheap with more copies in the earlier repeats: equal parses of an interrupted
 /// repeat (a CAGA among CAGG in CNBP) are then split the same way in every read
-fn better(c: u32, copies: &[u32; 4], cell: &Cell) -> bool {
-    c < cell.cost || (c == cell.cost && copies > &cell.copies)
+fn better(c: u32, copies: &[u32; 4], cell: &Cell, rev: Option<usize>) -> bool {
+    c < cell.cost
+        || (c == cell.cost
+            && match rev {
+                // a stretch read backwards: the same preference in the order of the structure
+                // (1000G HG02018 CNBP: CAGTCAGACAGACA from the right flank, the CAGT a read error,
+                // was 3 CAGA where reads from the left and spanning reads gave 2)
+                Some(n) => copies[..n].iter().rev().cmp(cell.copies[..n].iter().rev()) == std::cmp::Ordering::Greater,
+                None => copies > &cell.copies,
+            })
 }
 
-fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>]) -> Vec<Vec<Cell>> {
+/// LOCI_STR_TIE_ORDER=0: a stretch read backwards prefers copies in the later repeats on a tie,
+/// as before
+fn tie_order() -> bool {
+    std::env::var("LOCI_STR_TIE_ORDER").map(|v| v != "0").unwrap_or(true)
+}
+
+fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>], rev: Option<usize>) -> Vec<Vec<Cell>> {
     let n = g.end() + 1;
     let blank = Cell { cost: INF, copies: [0; 4] };
     let mut d = vec![vec![blank.clone(); n]; seq.len() + 1];
@@ -126,7 +140,7 @@ fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>]) -> Ve
                 for (t, done) in g.next(s) {
                     let c = d[p][s].cost + 1;
                     let x = bump(&d[p][s], s, done);
-                    if better(c, &x.copies, &d[p][t]) {
+                    if better(c, &x.copies, &d[p][t], rev) {
                         d[p][t] = Cell { cost: c, copies: x.copies };
                         changed = true;
                     }
@@ -146,14 +160,14 @@ fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>]) -> Ve
             }
             let here = d[p][s].clone();
             // insertion: read a base, stay
-            if better(here.cost + 1, &here.copies, &d[p + 1][s]) {
+            if better(here.cost + 1, &here.copies, &d[p + 1][s], rev) {
                 d[p + 1][s] = Cell { cost: here.cost + 1, copies: here.copies };
             }
             let m = if fits(g.letter[s], b) { 0 } else { 1 };
             for (t, done) in g.next(s) {
                 let c = here.cost + m;
                 let x = bump(&here, s, done);
-                if better(c, &x.copies, &d[p + 1][t]) {
+                if better(c, &x.copies, &d[p + 1][t], rev) {
                     d[p + 1][t] = Cell { cost: c, copies: x.copies };
                 }
             }
@@ -184,7 +198,7 @@ fn segs_of(segments: &[Segment]) -> (Vec<Spec>, Vec<Option<usize>>) {
 pub fn spanning(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
     let (s, idx) = segs_of(segments);
     let g = Graph::new(&s);
-    let d = run(&g, seq, &g.entry(0), &idx);
+    let d = run(&g, seq, &g.entry(0), &idx, None);
     let c = &d[seq.len()][g.end()];
     let nrep = idx.iter().flatten().count();
     (c.cost < INF).then(|| Parse { copies: c.copies[..nrep].to_vec(), cost: c.cost, open: None })
@@ -192,11 +206,15 @@ pub fn spanning(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
 
 /// a stretch after the left flank that runs out inside the structure (free end)
 pub fn from_left(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
+    free_end(segments, seq, false)
+}
+
+fn free_end(segments: &[Segment], seq: &[u8], backwards: bool) -> Option<Parse> {
     let (s, idx) = segs_of(segments);
     let g = Graph::new(&s);
-    let d = run(&g, seq, &g.entry(0), &idx);
-    let row = &d[seq.len()];
     let nrep = idx.iter().flatten().count();
+    let d = run(&g, seq, &g.entry(0), &idx, (backwards && tie_order()).then_some(nrep.min(4)));
+    let row = &d[seq.len()];
     // the cheapest end; on a tie the one furthest into the structure
     let (best, cell) = row.iter().enumerate().take(g.end()).min_by(|a, b| a.1.cost.cmp(&b.1.cost).then(b.0.cmp(&a.0)))?;
     if cell.cost >= INF {
@@ -219,7 +237,7 @@ pub fn from_right(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
         })
         .collect();
     let r: Vec<u8> = seq.iter().rev().copied().collect();
-    let mut p = from_left(&rev, &r)?;
+    let mut p = free_end(&rev, &r, true)?;
     let nrep = p.copies.len();
     p.copies.reverse();
     p.open = p.open.map(|k| nrep - 1 - k);
@@ -231,7 +249,7 @@ pub fn in_repeat(unit: &[u8], seq: &[u8]) -> u32 {
     let s = vec![(unit.to_vec(), true, false)];
     let g = Graph::new(&s);
     let all: Vec<usize> = (0..unit.len()).collect();
-    let d = run(&g, seq, &all, &[Some(0)]);
+    let d = run(&g, seq, &all, &[Some(0)], None);
     d[seq.len()].iter().take(g.end()).map(|c| c.cost).min().unwrap_or(INF)
 }
 
@@ -259,6 +277,15 @@ mod tests {
         assert_eq!((p.copies[1], p.open), (8, Some(0)));
         assert_eq!(in_repeat(b"CAG", "AGCAGCAGCAGCAGCAGCA".as_bytes()), 0);
         assert!(in_repeat(b"CAG", b"ACGTTGCAAGTCCGATGCA") > 5);
+    }
+
+    #[test]
+    fn a_tie_read_backwards_is_split_as_read_forwards() {
+        // CNBP from the right flank: CA run, 2 CAGA, then CAGT (a read error, one off CAGG and
+        // CAGA): the tie goes to the earlier repeat as in reads from the left
+        let s = vec![seg("CAGG", true), seg("CAGA", true), seg("CA", true)];
+        let x = format!("CAGGCAGTCAGACAGA{}", "CA".repeat(20));
+        assert_eq!(from_right(&s, x.as_bytes()).unwrap().copies[1], 2);
     }
 
     #[test]

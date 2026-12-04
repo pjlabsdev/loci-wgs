@@ -1,10 +1,10 @@
 set	tool	mode	genotypes	consistent	consistent_pct_ci95	no_call
-dev	loci-wgs	exact	3800	3592	94.5 % (93.8-95.2)	0
-check	loci-wgs	exact	3799	3596	94.7 % (93.9-95.3)	1
-all	loci-wgs	exact	7599	7188	94.6 % (94.1-95.1)	1
-dev	loci-wgs	within_1	3800	3688	97.1 % (96.5-97.5)	0
-check	loci-wgs	within_1	3799	3689	97.1 % (96.5-97.6)	1
-all	loci-wgs	within_1	7599	7377	97.1 % (96.7-97.4)	1
-dev	loci-wgs	ci95	3800	3734	98.3 % (97.8-98.6)	0
-check	loci-wgs	ci95	3799	3731	98.2 % (97.7-98.6)	1
-all	loci-wgs	ci95	7599	7465	98.2 % (97.9-98.5)	1
+dev	loci-wgs	exact	3800	3606	94.9 % (94.1-95.6)	0
+check	loci-wgs	exact	3799	3612	95.1 % (94.3-95.7)	1
+all	loci-wgs	exact	7599	7218	95.0 % (94.5-95.5)	1
+dev	loci-wgs	within_1	3800	3693	97.2 % (96.6-97.7)	0
+check	loci-wgs	within_1	3799	3692	97.2 % (96.6-97.7)	1
+all	loci-wgs	within_1	7599	7385	97.2 % (96.8-97.5)	1
+dev	loci-wgs	ci95	3800	3733	98.2 % (97.8-98.6)	0
+check	loci-wgs	ci95	3799	3743	98.5 % (98.1-98.9)	1
+all	loci-wgs	ci95	7599	7476	98.4 % (98.1-98.6)	1

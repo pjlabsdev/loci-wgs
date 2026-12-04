@@ -1,8 +1,8 @@
-# Fehlercodes
+# Error codes
 
-Jeder Abbruch von loci-wgs hat einen festen Code. Er steht auf stderr und im Protokoll (`PREFIX.log.jsonl`, Ereignis `error`). Ein Code behält seine Bedeutung; neue Fälle bekommen neue Nummern.
+Every way loci-wgs can stop with an error has a fixed code. It is printed on stderr and written to the run log (`PREFIX.log.jsonl`, event `error`). A code keeps its meaning; new cases get new numbers.
 
-| Code | Was | Ursache | Was tun |
+| code | what | cause | what to do |
 |---|---|---|---|
 | LO-E001 | wrong command line | too few arguments or an unknown option | run loci-wgs without arguments to see the usage lines |
 | LO-E010 | input file not found | a BAM, CRAM or reference path does not exist | check the path; paths with spaces must be quoted |

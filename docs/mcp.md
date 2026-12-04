@@ -1,0 +1,31 @@
+# MCP server
+
+`loci-wgs mcp` is a Model Context Protocol server on standard input and output (JSON-RPC 2.0, one message per line). It runs loci-wgs on this computer and shows the same data as the result files and the [run log](protokoll.md). Nothing goes over the network. Resources: the manual pages (`loci-wgs://manual/NAME`) and the files of the runs it started.
+
+## run_start
+
+Starts a run. `part` (mt or y), `input` (BAM/CRAM), `prefix`, `tree` (mt: tree folder; y: tree.json), `markers` (y: marker list), optional `reference`, `threads`, `trace`. Returns a `run_id`.
+
+## run_status
+
+State (running, finished, failed, cancelled), last step, progress and the error with its code. By `run_id` or by `prefix`.
+
+## run_cancel
+
+Stops a run this server started. Partial files stay. The only changing action.
+
+## result_read
+
+The result `PREFIX.mt.json` or `PREFIX.y.json` (`part`).
+
+## log_read
+
+Events of the run log, filtered by kind, step, contained text and sequence number.
+
+## explain
+
+Everything the run recorded about a subject: `haplogroup`, `notation`, or a traced polymorphism or marker.
+
+## version
+
+Version, commit and the schemas loci-wgs writes.

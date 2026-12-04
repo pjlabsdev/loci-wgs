@@ -4,6 +4,7 @@
 
 pub mod errors;
 pub mod input;
+pub mod mcp;
 pub mod mt;
 pub mod pileup;
 pub mod runlog;

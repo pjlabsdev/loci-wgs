@@ -6,7 +6,8 @@ use serde_json::json;
 
 const USAGE: &str = "loci-wgs mt INPUT.bam|INPUT.cram TREE_DIR OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
   loci-wgs y INPUT.bam|INPUT.cram TREE.json POSITIONS.txt OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
-  loci-wgs diag PREFIX";
+  loci-wgs diag PREFIX
+  loci-wgs mcp   (MCP server on stdio)";
 
 fn main() {
     install_panic_hook();
@@ -16,6 +17,7 @@ fn main() {
         Some("mt") => run_mt(&args[1..]),
         Some("y") => run_y(&args[1..]),
         Some("diag") => runlog::diag(&args[1..]),
+        Some("mcp") => lociwgs::mcp::run(),
         _ => {
             eprintln!("loci-wgs {}\nusage:\n  {USAGE}", env!("CARGO_PKG_VERSION"));
             std::process::exit(1);

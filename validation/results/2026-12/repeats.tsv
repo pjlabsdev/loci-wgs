@@ -5,6 +5,6 @@ all	loci-wgs	exact	7599	7188	94.6 % (94.1-95.1)	1
 dev	loci-wgs	within_1	3800	3688	97.1 % (96.5-97.5)	0
 check	loci-wgs	within_1	3799	3689	97.1 % (96.5-97.6)	1
 all	loci-wgs	within_1	7599	7377	97.1 % (96.7-97.4)	1
-dev	loci-wgs	ci95	3800	3731	98.2 % (97.7-98.6)	0
-check	loci-wgs	ci95	3799	3729	98.2 % (97.7-98.5)	1
-all	loci-wgs	ci95	7599	7460	98.2 % (97.8-98.4)	1
+dev	loci-wgs	ci95	3800	3734	98.3 % (97.8-98.6)	0
+check	loci-wgs	ci95	3799	3731	98.2 % (97.7-98.6)	1
+all	loci-wgs	ci95	7599	7465	98.2 % (97.9-98.5)	1

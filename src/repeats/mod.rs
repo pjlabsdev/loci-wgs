@@ -497,6 +497,11 @@ fn trim_short() -> bool {
     std::env::var("LOCI_STR_SHORT").map(|v| v != "0").unwrap_or(true)
 }
 
+/// LOCI_STR_FEW_SPAN=0: a homozygous call keeps the 0.83 threshold however few reads span it
+fn few_span() -> bool {
+    std::env::var("LOCI_STR_FEW_SPAN").map(|v| v != "0").unwrap_or(true)
+}
+
 /// LOCI_STR_CI_ALL=0 takes the 95 % interval only over the allowed lengths, as before
 fn ci_all() -> bool {
     std::env::var("LOCI_STR_CI_ALL").map(|v| v != "0").unwrap_or(true)
@@ -656,6 +661,12 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
     // reads). LOCI_STR_CI_ALL=0: only the allowed lengths, as before
     let every: Vec<u32> = (0..=lmax).collect();
     let ci_over = if ci_all() { &every } else { &allowed };
+    // a homozygous call from n spanning reads: a heterozygote shows all n from one allele with
+    // chance 0.5^n, at least 5 % up to n = 4, so the other allele stays open as far as the reads
+    // allow (1000G FMR1, 4 spanning reads of 30 CGG in HG02785 whose mother is 29/29; 162 of
+    // 21846 diploid calls, RFC1 67, TBP 46)
+    let n_hom = g.first().and_then(|a| sp.get(a)).copied().unwrap_or(0);
+    let thr = if few_span() && g.len() == 2 && g[0] == g[1] && 0.5f64.powi(n_hom as i32) >= 0.05 { 0.83 + n_hom as f64 * 2f64.log10() } else { 0.83 };
     let ci: Vec<[u32; 2]> = (0..g.len())
         .map(|i| {
             let inside: Vec<u32> = ci_over
@@ -664,7 +675,7 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
                 .filter(|&l| {
                     let mut h = g.clone();
                     h[i] = l;
-                    ll(&h) >= best.0 - 0.83
+                    ll(&h) >= best.0 - thr
                 })
                 .collect();
             [inside.first().copied().unwrap_or(g[i]).min(g[i]), inside.last().copied().unwrap_or(g[i]).max(g[i])]
@@ -845,6 +856,18 @@ mod tests {
         let v = genotype_pos("C9ORF72", b"GGGGCC", 2, &exact, &bounds, &[], 0, 2, 150, 0, 25.0 / 2.0 / 98.0);
         let ci = v.ci.unwrap();
         assert!(ci[1][1] >= 8, "{ci:?} {:?}", v.genotype);
+    }
+
+    #[test]
+    fn few_spanning_reads_leave_the_other_allele_open() {
+        // FMR1, 4 spanning reads of 30 CGG and flanking reads up to 30: a heterozygote shows all 4
+        // from one allele with chance 1/16, so 29 stays in the interval of the other allele
+        let exact = vec![30; 4];
+        let bounds: Vec<u32> = (5..=30).step_by(2).collect();
+        let v = genotype_pos("FMR1", b"CGG", 30, &exact, &bounds, &[], 0, 2, 150, 0, 30.0 / 2.0 / 98.0);
+        assert_eq!(v.genotype, vec![30, 30]);
+        let ci = v.ci.unwrap();
+        assert!(ci.iter().any(|c| c[0] <= 29), "{ci:?}");
     }
 
     #[test]

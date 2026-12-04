@@ -6,12 +6,15 @@
 //!     ("missing") and those it does not explain ("extra") show the quality of the variant calls.
 //! y:  father and son must get the same group; the deepest SNP that Poznik et al. 2016 observed in
 //!     the same man (other sequence data) must lie on the path of the group.
+//! repeats: a child has one allele of each repeat from the mother and one from the father (a son
+//!     only the mother's on chrX); counted exactly, within one copy and with the 95 % intervals.
 
 use lociwgs::html::wilson;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const USAGE: &str = "loci-wgs-validate mt RESULT_DIR --trios TRIOS.tsv [--dev DEV.txt] [--base RESULT_DIR] [--other NAME=HAPLOGROUPS.tsv]... [--out FILE.tsv]
+  loci-wgs-validate repeats RESULT_DIR --trios TRIOS.tsv [--check CHECK_TRIOS.tsv] [--other NAME=EH_JSON_DIR]... [--out FILE.tsv] [--per-locus FILE.tsv]
   loci-wgs-validate y RESULT_DIR --tree TREE.json --positions POSITIONS.txt --truth POZNIK.txt --pairs FATHER_SON.tsv [--dev DEV.txt] [--out FILE.tsv]";
 
 fn die(m: &str) -> ! {
@@ -247,12 +250,158 @@ fn y(a: &[String]) {
     emit(&opt(a, "--out"), &["set", "men_with_truth", "truth_snp_not_in_list", "consistent", "too_shallow", "wrong", "consistent_pct_ci95", "father_son_pairs", "same_haplogroup", "same_pct_ci95"], &rows);
 }
 
+/// repeat calls of one sample: variant -> (contig, alleles as intervals; a point when no interval)
+type Calls = HashMap<String, (String, Vec<(u32, u32)>)>;
+
+fn calls_loci(v: &Value, with_ci: bool) -> Calls {
+    let mut m = Calls::new();
+    for l in v["loci"].as_array().into_iter().flatten() {
+        let c = l["contig"].as_str().unwrap_or("").trim_start_matches("chr").to_string();
+        for x in l["variants"].as_array().into_iter().flatten() {
+            let g: Vec<u32> = x["genotype"].as_array().into_iter().flatten().filter_map(|a| a.as_u64().map(|a| a as u32)).collect();
+            let ci: Option<Vec<(u32, u32)>> = x["ci"].as_array().map(|c| c.iter().filter_map(|p| Some((p[0].as_u64()? as u32, p[1].as_u64()? as u32))).collect());
+            let al = match ci {
+                Some(c) if with_ci && c.len() == g.len() => c,
+                _ => g.iter().map(|&a| (a, a)).collect(),
+            };
+            m.insert(x["id"].as_str().unwrap_or("").to_string(), (c.clone(), al));
+        }
+    }
+    m
+}
+
+/// ExpansionHunter 5 output (PREFIX.json): Genotype "11/17", GenotypeConfidenceInterval "11-11/15-19"
+fn calls_eh(v: &Value, with_ci: bool, contigs: &HashMap<String, String>) -> Calls {
+    let mut m = Calls::new();
+    for (_, l) in v["LocusResults"].as_object().into_iter().flatten() {
+        for (id, x) in l["Variants"].as_object().into_iter().flatten() {
+            let g: Vec<u32> = x["Genotype"].as_str().unwrap_or("").split('/').filter_map(|a| a.parse().ok()).collect();
+            let ci: Vec<(u32, u32)> = x["GenotypeConfidenceInterval"].as_str().unwrap_or("").split('/').filter_map(|p| {
+                let (a, b) = p.split_once('-')?;
+                Some((a.parse().ok()?, b.parse().ok()?))
+            }).collect();
+            let al = if with_ci && ci.len() == g.len() { ci } else { g.iter().map(|&a| (a, a)).collect() };
+            m.insert(id.clone(), (contigs.get(id).cloned().unwrap_or_default(), al));
+        }
+    }
+    m
+}
+
+/// does an allele of the child fit one of the parent's (intervals overlap, `tol` copies apart)
+fn fits_any(a: (u32, u32), p: &[(u32, u32)], tol: u32) -> bool {
+    p.iter().any(|b| a.0 <= b.1 + tol && b.0 <= a.1 + tol)
+}
+
+/// Mendel check of one repeat; None without calls of all three
+fn mendel(child: &[(u32, u32)], mother: &[(u32, u32)], father: &[(u32, u32)], contig: &str, son: bool, tol: u32) -> Option<bool> {
+    if child.is_empty() || mother.is_empty() || (contig != "X" && father.is_empty()) {
+        return None;
+    }
+    if contig == "X" && son {
+        return Some(fits_any(child[0], mother, tol));
+    }
+    if contig == "Y" {
+        return son.then(|| fits_any(child[0], father, tol));
+    }
+    let (a, b) = if child.len() == 1 { (child[0], child[0]) } else { (child[0], child[1]) };
+    Some((fits_any(a, mother, tol) && fits_any(b, father, tol)) || (fits_any(b, mother, tol) && fits_any(a, father, tol)))
+}
+
+fn repeats(a: &[String]) {
+    let dir = a.first().filter(|d| !d.starts_with("--")).unwrap_or_else(|| die("RESULT_DIR missing"));
+    let read_trios = |p: &str| -> Vec<Vec<String>> { lines(p).iter().map(|l| l.split('\t').map(String::from).collect()).filter(|t: &Vec<String>| t.len() >= 4).collect() };
+    let mut trios: Vec<(String, Vec<String>)> = read_trios(&opt(a, "--trios").unwrap_or_else(|| die("--trios missing"))).into_iter().map(|t| ("dev".to_string(), t)).collect();
+    if let Some(c) = opt(a, "--check") {
+        trios.extend(read_trios(&c).into_iter().map(|t| ("check".to_string(), t)));
+    }
+    let res = results(dir, "repeats");
+    let contigs: HashMap<String, String> = res.values().next().map(|v| calls_loci(v, false).into_iter().map(|(k, (c, _))| (k, c)).collect()).unwrap_or_default();
+    let mut tools: Vec<(String, BTreeMap<String, Value>, bool)> = vec![("loci-wgs".into(), res, false)];
+    for o in opts(a, "--other") {
+        let (n, d) = o.split_once('=').unwrap_or_else(|| die("--other NAME=DIR"));
+        // ExpansionHunter writes PREFIX.json next to PREFIX.vcf
+        let mut m = BTreeMap::new();
+        for e in std::fs::read_dir(d).unwrap_or_else(|e| die(&format!("{d}: {e}"))) {
+            let p = e.unwrap().path();
+            let f = p.file_name().unwrap().to_string_lossy().to_string();
+            if let Some(s) = f.strip_suffix(".json").filter(|s| !s.contains('.')) {
+                let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())));
+                m.insert(s.to_string(), v);
+            }
+        }
+        tools.push((n.to_string(), m, true));
+    }
+    let sets: Vec<&str> = if trios.iter().any(|t| t.0 == "check") { vec!["dev", "check", "all"] } else { vec!["all"] };
+    let modes: [(&str, u32, bool); 3] = [("exact", 0, false), ("within_1", 1, false), ("ci95", 0, true)];
+    let mut rows = vec![];
+    let mut per: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+    for (tool, res, eh) in &tools {
+        for (mode, tol, ci) in modes {
+            let calls: HashMap<&String, Calls> = res.iter().map(|(s, v)| (s, if *eh { calls_eh(v, ci, &contigs) } else { calls_loci(v, ci) })).collect();
+            for set in &sets {
+                let (mut ok, mut n, mut nocall) = (0, 0, 0);
+                for (_, t) in trios.iter().filter(|t| *set == "all" || t.0 == *set) {
+                    let (Some(c), Some(f), Some(m)) = (calls.get(&t[0]), calls.get(&t[1]), calls.get(&t[2])) else { continue };
+                    let son = t[3] == "1";
+                    for (id, (contig, g)) in c {
+                        let e = vec![];
+                        let r = mendel(g, m.get(id).map(|x| &x.1).unwrap_or(&e), f.get(id).map(|x| &x.1).unwrap_or(&e), contig, son, tol);
+                        match r {
+                            None => nocall += 1,
+                            Some(b) => {
+                                n += 1;
+                                ok += b as usize;
+                                if *set == "all" && mode == "exact" {
+                                    let x = per.entry((id.clone(), tool.clone())).or_default();
+                                    x.0 += b as usize;
+                                    x.1 += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                rows.push(vec![set.to_string(), tool.clone(), mode.to_string(), n.to_string(), ok.to_string(), pct(ok, n), nocall.to_string()]);
+            }
+        }
+    }
+    emit(&opt(a, "--out"), &["set", "tool", "mode", "genotypes", "consistent", "consistent_pct_ci95", "no_call"], &rows);
+    if let Some(p) = opt(a, "--per-locus") {
+        let mut t = String::from("variant\ttool\tgenotypes\tconsistent\tinconsistent\n");
+        for ((id, tool), (ok, n)) in &per {
+            t.push_str(&format!("{id}\t{tool}\t{n}\t{ok}\t{}\n", n - ok));
+        }
+        std::fs::write(&p, t).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        eprintln!("wrote {p}");
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.first().map(|s| s.as_str()) {
         Some("mt") => mt(&a[1..]),
         Some("y") => y(&a[1..]),
+        Some("repeats") => repeats(&a[1..]),
         Some("--version") => println!("loci-wgs-validate {}", env!("CARGO_PKG_VERSION")),
         _ => die("which part?"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expansionhunter_json_and_mendel() {
+        let v: Value = serde_json::from_str(r#"{"LocusResults":{"HTT":{"Variants":{"HTT":{"Genotype":"17/19","GenotypeConfidenceInterval":"17-17/18-21"}}},"AR":{"Variants":{"AR":{"Genotype":"21","GenotypeConfidenceInterval":"21-21"}}}}}"#).unwrap();
+        let contigs: HashMap<String, String> = [("HTT".to_string(), "4".to_string()), ("AR".to_string(), "X".to_string())].into();
+        let c = calls_eh(&v, true, &contigs);
+        assert_eq!(c["HTT"], ("4".to_string(), vec![(17, 17), (18, 21)]));
+        assert_eq!(calls_eh(&v, false, &contigs)["HTT"].1, vec![(17, 17), (19, 19)]);
+        // child 17/20: 17 from the mother, 20 within the father's interval 18-21
+        assert_eq!(mendel(&[(17, 17), (20, 20)], &[(17, 17), (15, 15)], &[(18, 21), (22, 22)], "4", false, 0), Some(true));
+        assert_eq!(mendel(&[(17, 17), (20, 20)], &[(17, 17), (15, 15)], &[(19, 19), (22, 22)], "4", false, 0), Some(false));
+        assert_eq!(mendel(&[(17, 17), (20, 20)], &[(17, 17), (15, 15)], &[(19, 19), (22, 22)], "4", false, 1), Some(true));
+        // a son's chrX allele comes from the mother
+        assert_eq!(mendel(&[(21, 21)], &[(21, 21), (23, 23)], &[(30, 30)], "X", true, 0), Some(true));
     }
 }

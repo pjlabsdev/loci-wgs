@@ -8,6 +8,9 @@
 //!     the same man (other sequence data) must lie on the path of the group.
 //! repeats: a child has one allele of each repeat from the mother and one from the father (a son
 //!     only the mother's on chrX); counted exactly, within one copy and with the 95 % intervals.
+//! pgx: a child has one star allele of each gene from the mother and one from the father (G6PD in
+//!     sons only the mother's); for DPYD and the genes reported per variant each variant is
+//!     checked. Counted with the reported diplotype and with any that explains the reads equally.
 
 use lociwgs::html::wilson;
 use serde_json::Value;
@@ -15,6 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const USAGE: &str = "loci-wgs-validate mt RESULT_DIR --trios TRIOS.tsv [--dev DEV.txt] [--base RESULT_DIR] [--other NAME=HAPLOGROUPS.tsv]... [--out FILE.tsv]
   loci-wgs-validate repeats RESULT_DIR --trios TRIOS.tsv [--check CHECK_TRIOS.tsv] [--other NAME=EH_JSON_DIR]... [--out FILE.tsv] [--per-locus FILE.tsv]
+  loci-wgs-validate pgx RESULT_DIR --trios TRIOS.tsv [--check CHECK_TRIOS.tsv] [--other Aldy=ALDY_DIR] [--out FILE.tsv] [--per-gene FILE.tsv]
   loci-wgs-validate y RESULT_DIR --tree TREE.json --positions POSITIONS.txt --truth POZNIK.txt --pairs FATHER_SON.tsv [--dev DEV.txt] [--out FILE.tsv]";
 
 fn die(m: &str) -> ! {
@@ -375,12 +379,137 @@ fn repeats(a: &[String]) {
     }
 }
 
+/// a gene call: diplotypes (best first, then those that explain the reads equally), or the
+/// variants with their copies for genes reported per variant
+enum Pgx {
+    Dip(Vec<[String; 2]>),
+    Combo(BTreeMap<String, u8>),
+}
+
+/// sample -> gene -> call
+type PgxSet = BTreeMap<String, BTreeMap<String, Pgx>>;
+
+fn pgx_calls(v: &Value) -> BTreeMap<String, Pgx> {
+    let mut m = BTreeMap::new();
+    for g in v["genes"].as_array().into_iter().flatten() {
+        let name = g["gene"].as_str().unwrap_or("").to_string();
+        let d = |x: &Value| -> [String; 2] { [x[0].as_str().unwrap_or("").to_string(), x[1].as_str().unwrap_or("").to_string()] };
+        let dip = d(&g["diplotype"]);
+        if g["combination"].as_bool() == Some(true) {
+            let split = |s: &str| -> Vec<String> { s.split(" + ").filter(|x| *x != "Reference" && !x.is_empty()).map(String::from).collect() };
+            let hom = split(&dip[0]);
+            let mut c = BTreeMap::new();
+            for a in split(&dip[1]) {
+                let n = if hom.contains(&a) { 2 } else { 1 };
+                c.insert(a, n);
+            }
+            m.insert(name, Pgx::Combo(c));
+        } else {
+            let mut all = vec![dip];
+            all.extend(g["equal"].as_array().into_iter().flatten().map(d));
+            m.insert(name, Pgx::Dip(all));
+        }
+    }
+    m
+}
+
+/// Aldy: one file per sample and gene (S.GENE.aldy), first solution line `#Solution 1: *1, *2`
+fn aldy_calls(dir: &str) -> PgxSet {
+    let mut m: PgxSet = BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap_or_else(|e| die(&format!("{dir}: {e}"))) {
+        let p = e.unwrap().path();
+        let f = p.file_name().unwrap().to_string_lossy().to_string();
+        let Some(stem) = f.strip_suffix(".aldy") else { continue };
+        let Some((s, gene)) = stem.rsplit_once('.') else { continue };
+        let t = std::fs::read_to_string(&p).unwrap_or_default();
+        if let Some(l) = t.lines().find(|l| l.starts_with("#Solution")) {
+            let sol = l.split_once(':').map(|x| x.1).unwrap_or("");
+            let al: Vec<String> = sol.split([',', '/']).map(|x| x.trim().split('.').next().unwrap_or("").to_string()).filter(|x| !x.is_empty()).collect();
+            if al.len() >= 2 {
+                m.entry(s.to_string()).or_default().insert(gene.to_ascii_uppercase(), Pgx::Dip(vec![[al[0].clone(), al[1].clone()]]));
+            }
+        }
+    }
+    m
+}
+
+/// Mendel check of one gene; `any`: with the diplotypes that explain the reads equally
+fn pgx_mendel(c: &Pgx, m: &Pgx, f: &Pgx, son_x: bool, any: bool) -> Option<bool> {
+    match (c, m, f) {
+        (Pgx::Dip(c), Pgx::Dip(m), Pgx::Dip(f)) => {
+            let take = |v: &Vec<[String; 2]>| -> HashSet<String> { v.iter().take(if any { v.len() } else { 1 }).flat_map(|d| d.iter().cloned()).collect() };
+            let (ms, fs) = (take(m), take(f));
+            let fits = |d: &[String; 2]| if son_x { ms.contains(&d[0]) || ms.contains(&d[1]) } else { (ms.contains(&d[0]) && fs.contains(&d[1])) || (ms.contains(&d[1]) && fs.contains(&d[0])) };
+            Some(c.iter().take(if any { c.len() } else { 1 }).any(fits))
+        }
+        (Pgx::Combo(c), Pgx::Combo(m), Pgx::Combo(f)) => {
+            let keys: HashSet<&String> = c.keys().chain(m.keys()).chain(f.keys()).collect();
+            let from = |n: u8| -> Vec<u8> { match n { 0 => vec![0], 1 => vec![0, 1], _ => vec![1] } };
+            Some(keys.iter().all(|k| {
+                let (x, y, z) = (*c.get(*k).unwrap_or(&0), *m.get(*k).unwrap_or(&0), *f.get(*k).unwrap_or(&0));
+                from(y).iter().any(|a| from(z).iter().any(|b| a + b == x))
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn pgx(a: &[String]) {
+    let dir = a.first().filter(|d| !d.starts_with("--")).unwrap_or_else(|| die("RESULT_DIR missing"));
+    let read_trios = |p: &str| -> Vec<Vec<String>> { lines(p).iter().map(|l| l.split('\t').map(String::from).collect()).filter(|t: &Vec<String>| t.len() >= 4).collect() };
+    let mut trios: Vec<(String, Vec<String>)> = read_trios(&opt(a, "--trios").unwrap_or_else(|| die("--trios missing"))).into_iter().map(|t| ("dev".to_string(), t)).collect();
+    if let Some(c) = opt(a, "--check") {
+        trios.extend(read_trios(&c).into_iter().map(|t| ("check".to_string(), t)));
+    }
+    let mut tools: Vec<(String, PgxSet)> = vec![("loci-wgs".into(), results(dir, "pgx").iter().map(|(s, v)| (s.clone(), pgx_calls(v))).collect())];
+    for o in opts(a, "--other") {
+        let (n, d) = o.split_once('=').unwrap_or_else(|| die("--other NAME=DIR"));
+        tools.push((n.to_string(), aldy_calls(d)));
+    }
+    let sets: Vec<&str> = if trios.iter().any(|t| t.0 == "check") { vec!["dev", "check", "all"] } else { vec!["all"] };
+    let mut rows = vec![];
+    let mut per: BTreeMap<(String, String), (usize, usize, usize)> = BTreeMap::new();
+    for (tool, res) in &tools {
+        for set in &sets {
+            let (mut ok, mut okany, mut n) = (0, 0, 0);
+            for (_, t) in trios.iter().filter(|t| *set == "all" || t.0 == *set) {
+                let (Some(c), Some(f), Some(m)) = (res.get(&t[0]), res.get(&t[1]), res.get(&t[2])) else { continue };
+                for (gene, cc) in c {
+                    let (Some(mm), Some(ff)) = (m.get(gene), f.get(gene)) else { continue };
+                    let son_x = gene == "G6PD" && t[3] == "1";
+                    let (Some(x), Some(y)) = (pgx_mendel(cc, mm, ff, son_x, false), pgx_mendel(cc, mm, ff, son_x, true)) else { continue };
+                    n += 1;
+                    ok += x as usize;
+                    okany += y as usize;
+                    if *set == "all" {
+                        let e = per.entry((gene.clone(), tool.clone())).or_default();
+                        e.0 += 1;
+                        e.1 += x as usize;
+                        e.2 += y as usize;
+                    }
+                }
+            }
+            rows.push(vec![set.to_string(), tool.clone(), n.to_string(), ok.to_string(), pct(ok, n), okany.to_string(), pct(okany, n)]);
+        }
+    }
+    emit(&opt(a, "--out"), &["set", "tool", "gene_calls", "consistent", "consistent_pct_ci95", "consistent_with_equal", "with_equal_pct_ci95"], &rows);
+    if let Some(p) = opt(a, "--per-gene") {
+        let mut t = String::from("gene\ttool\tcalls\tconsistent\tconsistent_with_equal\n");
+        for ((g, tool), (n, ok, any)) in &per {
+            t.push_str(&format!("{g}\t{tool}\t{n}\t{ok}\t{any}\n"));
+        }
+        std::fs::write(&p, t).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        eprintln!("wrote {p}");
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.first().map(|s| s.as_str()) {
         Some("mt") => mt(&a[1..]),
         Some("y") => y(&a[1..]),
         Some("repeats") => repeats(&a[1..]),
+        Some("pgx") => pgx(&a[1..]),
         Some("--version") => println!("loci-wgs-validate {}", env!("CARGO_PKG_VERSION")),
         _ => die("which part?"),
     }

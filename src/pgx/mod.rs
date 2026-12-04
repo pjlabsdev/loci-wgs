@@ -32,6 +32,17 @@ fn indel_error() -> bool {
 fn error_at(v: &defs::Variant) -> f64 {
     if indel_error() && v.alleles.iter().any(|a| a.len() != v.alleles[0].len()) { INDEL_ERROR } else { READ_ERROR }
 }
+/// log10 cost of a variant that no named allele of the pair carries (a haplotype the definitions
+/// do not name): without it a pair whose allele misses two of its defining variants (each costs
+/// a heterozygote only ~0.3 per read) beats the allele that carries every variant it defines plus
+/// three more (each ~1.7 per alt read); 1000G NA19191 and its mother share *22 with three more
+/// variants of *35 but lack two of *35, and were named *35 and *22
+pub const NOVEL: f64 = 5.0;
+
+/// LOCI_PGX_NOVEL=0: every alt read a pair does not carry costs the read error, as before
+fn novel_variants() -> bool {
+    std::env::var("LOCI_PGX_NOVEL").map(|v| v != "0").unwrap_or(true)
+}
 /// a named allele with more choices than this at its open positions keeps them all at once
 pub const MAX_CHOICES: usize = 16;
 /// genes whose named alleles are single variants that combine on one chromosome (as PharmCAT)
@@ -183,6 +194,23 @@ fn phase_by_pairs() -> bool {
     std::env::var("LOCI_PGX_PHASE").map(|v| v != "0").unwrap_or(true)
 }
 
+/// at one position: how much better a pair of haplotypes explains the reads when a haplotype that
+/// is reference there may carry another allele at the cost NOVEL
+fn novel_gain(gl: &[Vec<f64>], a: &[usize], b: &[usize]) -> f64 {
+    let n = gl.len();
+    let opts = |al: &[usize]| -> Vec<(usize, f64)> {
+        let mut o: Vec<(usize, f64)> = al.iter().map(|&x| (x, 0.0)).collect();
+        if al == [0] {
+            o.extend((1..n).map(|x| (x, NOVEL)));
+        }
+        o
+    };
+    let (oa, ob) = (opts(a), opts(b));
+    let plain = a.iter().flat_map(|&x| b.iter().map(move |&y| gl[x][y])).fold(f64::NEG_INFINITY, f64::max);
+    let best = oa.iter().flat_map(|&(x, cx)| ob.iter().map(move |&(y, cy)| gl[x][y] - cx - cy)).fold(f64::NEG_INFINITY, f64::max);
+    best - plain
+}
+
 /// one gene: reads per allele at each position, then the diplotype
 fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> GeneCall {
     // candidate sequences per position: the VCF allele between the reference flanks
@@ -222,6 +250,16 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
     let score = |i: usize, j: usize| -> f64 {
         let (a, b) = (&g.alleles[i], &g.alleles[j]);
         gls.iter().enumerate().map(|(v, gl)| a.allows[v].iter().flat_map(|&x| b.allows[v].iter().map(move |&y| gl[x][y])).fold(f64::NEG_INFINITY, f64::max)).sum()
+    };
+    // the same, but a haplotype that is reference at a position may carry another allele there
+    // at the cost NOVEL; what that gains over `score` is added to each pair
+    let novel = novel_variants();
+    let gain = |i: usize, j: usize| -> f64 {
+        if !novel {
+            return 0.0;
+        }
+        let (a, b) = (&g.alleles[i], &g.alleles[j]);
+        gls.iter().enumerate().map(|(v, gl)| novel_gain(gl, &a.allows[v], &b.allows[v])).sum()
     };
     let combination = COMBINATION.contains(&g.name.as_str());
     let mut all: Vec<(f64, usize, usize)> = vec![];
@@ -284,13 +322,13 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
         }
         for (i, row) in best.iter().enumerate() {
             for (j, &ll) in row.iter().enumerate().skip(i) {
-                all.push((ll, i, j));
+                all.push((ll + gain(i, j), i, j));
             }
         }
     } else {
         for i in 0..na {
             for j in i..na {
-                all.push((score(i, j), i, j));
+                all.push((score(i, j) + gain(i, j), i, j));
             }
         }
     }
@@ -445,6 +483,19 @@ mod tests {
         // 10 reads of each allele: heterozygous
         let gl = genotype_lik(&[10, 10], READ_ERROR);
         assert!(gl[0][1] > gl[0][0] + 5.0 && gl[0][1] > gl[1][1] + 5.0);
+    }
+
+    #[test]
+    fn a_variant_no_allele_names_costs_at_most_novel() {
+        // 20 reference and 20 alt reads, both haplotypes reference by their definitions
+        let gl = genotype_lik(&[20, 20], READ_ERROR);
+        let g = novel_gain(&gl, &[0], &[0]);
+        assert!((g - (gl[0][1] - NOVEL - gl[0][0])).abs() < 1e-9 && g > 10.0);
+        // an allele that carries the alt explains it without cost
+        assert_eq!(novel_gain(&gl, &[1], &[0]), 0.0);
+        // an allele that needs the alt where the reads show none is not helped
+        let gl = genotype_lik(&[30, 0], READ_ERROR);
+        assert_eq!(novel_gain(&gl, &[1], &[0]), 0.0);
     }
 
     #[test]

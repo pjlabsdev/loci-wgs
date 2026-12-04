@@ -192,6 +192,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_FOREIGN", "1 (0: flanking reads count alike whatever their sequence; 1: at a single repeat, flanking reads that fit no spanning read come from an allele no read spans)"),
     ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_PGX_INDEL_ERR", "1 (0: read error 2 % at every position; 1: 6 % at indels whose alleles differ in length)"),
+    ("LOCI_PGX_NOVEL", "1 (0: every alt read the pair does not carry costs the read error; 1: a variant no named allele of the pair carries costs at most 5 log10)"),
     ("LOCI_STR_POS", "unset (0: repeat genotypes from the spanning reads first, without the read-position model)"),
 ];
 

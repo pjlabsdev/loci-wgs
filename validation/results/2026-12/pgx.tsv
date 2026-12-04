@@ -1,4 +1,4 @@
 set	tool	gene_calls	consistent	consistent_pct_ci95	consistent_with_equal	with_equal_pct_ci95
-dev	loci-wgs	1700	1662	97.8 % (96.9-98.4)	1689	99.4 % (98.8-99.6)
+dev	loci-wgs	1700	1661	97.7 % (96.9-98.3)	1690	99.4 % (98.9-99.7)
 check	loci-wgs	1700	1662	97.8 % (96.9-98.4)	1696	99.8 % (99.4-99.9)
-all	loci-wgs	3400	3324	97.8 % (97.2-98.2)	3385	99.6 % (99.3-99.7)
+all	loci-wgs	3400	3323	97.7 % (97.2-98.2)	3386	99.6 % (99.3-99.8)

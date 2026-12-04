@@ -267,9 +267,9 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
                 }
             }
         }
-        for i in 0..na {
-            for j in i..na {
-                all.push((best[i][j], i, j));
+        for (i, row) in best.iter().enumerate() {
+            for (j, &ll) in row.iter().enumerate().skip(i) {
+                all.push((ll, i, j));
             }
         }
     } else {

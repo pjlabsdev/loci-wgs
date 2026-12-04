@@ -6,6 +6,7 @@ use serde_json::json;
 
 const USAGE: &str = "loci-wgs mt INPUT.bam|INPUT.cram TREE_DIR OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
   loci-wgs y INPUT.bam|INPUT.cram TREE.json POSITIONS.txt OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
+  loci-wgs repeats INPUT.bam|INPUT.cram OUTPREFIX --ref REF.fa [--catalog CATALOG.json] [--sex male|female] [-t N]
   loci-wgs html PREFIX
   loci-wgs diag PREFIX
   loci-wgs mcp   (MCP server on stdio)";
@@ -17,6 +18,7 @@ fn main() {
         Some("--version") | Some("-V") => println!("loci-wgs {}", env!("CARGO_PKG_VERSION")),
         Some("mt") => run_mt(&args[1..]),
         Some("y") => run_y(&args[1..]),
+        Some("repeats") => run_repeats(&args[1..]),
         Some("html") => lociwgs::html::run(&args[1..]),
         Some("diag") => runlog::diag(&args[1..]),
         Some("mcp") => lociwgs::mcp::run(),
@@ -31,7 +33,7 @@ fn opt(args: &[String], key: &str) -> Option<String> {
     args.iter().position(|a| a == key).and_then(|i| args.get(i + 1)).cloned()
 }
 
-const VALUED: &[&str] = &["--ref", "-t", "--threads", "--min-mapq", "--min-baseq", "--trace"];
+const VALUED: &[&str] = &["--catalog", "--sex", "--ref", "-t", "--threads", "--min-mapq", "--min-baseq", "--trace"];
 
 fn positional(args: &[String]) -> Vec<&String> {
     let mut v = Vec::new();
@@ -119,6 +121,40 @@ fn run_y(args: &[String]) {
     out.push(write(&format!("{prefix}.y.tsv"), &tsv));
     page(prefix, &mut out);
     eprintln!("{name}: Y haplogroup {hg} (score {sc:.3}), {} markers covered, {:.1} s", r.markers_covered, runlog::secs());
+    runlog::finish(true, out);
+}
+
+fn run_repeats(args: &[String]) {
+    let pos = positional(args);
+    if pos.len() < 2 {
+        fail("LO-E001", &format!("usage:\n  {USAGE}"));
+    }
+    let (input, prefix) = (pos[0].as_str(), pos[1].as_str());
+    let reference = opt(args, "--ref").unwrap_or_else(|| fail("LO-E017", "the repeats need the reference FASTA (--ref) for the flanks"));
+    let sex = opt(args, "--sex");
+    if sex.as_deref().is_some_and(|s| s != "male" && s != "female") {
+        fail("LO-E001", "--sex is male or female");
+    }
+    let catalog = opt(args, "--catalog");
+    let t = threads(args);
+    let mut inputs = vec![input];
+    if let Some(c) = catalog.as_deref() {
+        inputs.push(c);
+    }
+    start_log(prefix, "repeats", args, json!({"threads": t, "sex": sex.clone().unwrap_or("from the depth of chrX".into()), "flank": lociwgs::repeats::FLANK, "flank_mismatches": lociwgs::repeats::FLANK_MISMATCHES, "window": lociwgs::repeats::WINDOW}), &inputs, Some(&reference));
+    let o = lociwgs::repeats::Options { input, reference: &reference, catalog: catalog.as_deref(), sex: sex.as_deref(), threads: t };
+    let r = lociwgs::repeats::run(&o).unwrap_or_else(|(c, m)| fail(c, &m));
+    let name = sample_name(prefix);
+    let mut out = vec![write(&format!("{prefix}.repeats.json"), &serde_json::to_string_pretty(&r).unwrap())];
+    let mut tsv = String::from("sample\tlocus\tvariant\tunit\treference_copies\tgenotype\tevidence\tspanning_reads\tflanking_reads\tin_repeat_reads\n");
+    for l in &r.loci {
+        for v in &l.variants {
+            let g = if v.genotype.is_empty() { "NA".to_string() } else { v.genotype.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("/") };
+            tsv.push_str(&format!("{name}\t{}\t{}\t{}\t{}\t{g}\t{}\t{}\t{}\t{}\n", l.id, v.id, v.unit, v.reference_copies, v.evidence, v.reads.spanning, v.reads.flanking, v.reads.in_repeat));
+        }
+    }
+    out.push(write(&format!("{prefix}.repeats.tsv"), &tsv));
+    eprintln!("{name}: {} repeat loci, sex {} ({}), {:.1} s", r.loci.len(), r.sex, r.sex_from, runlog::secs());
     runlog::finish(true, out);
 }
 

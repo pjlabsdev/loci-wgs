@@ -28,6 +28,20 @@ loci-wgs y INPUT.bam|INPUT.cram TREE.json POSITIONS.txt OUTPREFIX [--ref REF.fa]
 
 Y haplogroup from the state of every known Y-SNP. `TREE.json` and `POSITIONS.txt` are the YFull tree and marker list ([data](daten.md)). Writes `OUTPREFIX.y.json`, `.y.tsv`, the result page `OUTPREFIX.html` and the run log. Options as for `mt`.
 
+## loci-wgs repeats
+
+```
+loci-wgs repeats INPUT.bam|INPUT.cram OUTPREFIX --ref REF.fa [--catalog CATALOG.json] [--sex male|female] [-t N]
+```
+
+Repeat lengths at the 31 loci of the built-in catalog (the GRCh38 catalog of ExpansionHunter: HTT, FMR1, C9ORF72, ATXN1-10, DMPK, ...) or of a catalog in the same format. Writes `OUTPREFIX.repeats.json`, `.repeats.tsv` and the run log. In development: not yet compared with ExpansionHunter.
+
+| option | meaning |
+|---|---|
+| `--ref REF.fa` | reference FASTA with `.fai` (needed: the flanks of each repeat come from it) |
+| `--catalog FILE` | another catalog (ExpansionHunter JSON format) |
+| `--sex male|female` | one chrX allele for men; without it the sex comes from the depth of the chrX loci |
+
 ## loci-wgs html
 
 ```

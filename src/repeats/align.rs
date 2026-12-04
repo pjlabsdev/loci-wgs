@@ -1,0 +1,267 @@
+//! A read stretch against the structure of a locus (`(CAG)*CAACAG(CCG)*`): edit distance against
+//! the cyclic graph of the units (mismatch, insertion and deletion cost 1 each), counting how
+//! often each repeat unit is passed. The read stretch is what lies between the flanks (spanning
+//! read) or after one flank (flanking read; the end is free and gives a lower bound).
+
+use super::catalog::{fits, Segment};
+
+/// a segment for the graph: letters, repeat, at least one copy
+type Spec = (Vec<u8>, bool, bool);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parse {
+    /// copies per repeat segment of the structure (full units passed)
+    pub copies: Vec<u32>,
+    /// edit cost of the best path
+    pub cost: u32,
+    /// for a free end: index (among the repeats) of the repeat the stretch ends in; its copies
+    /// are a lower bound
+    pub open: Option<usize>,
+}
+
+struct Graph {
+    /// expected letter, segment index, position in the segment
+    letter: Vec<u8>,
+    seg: Vec<usize>,
+    last: Vec<bool>,
+    start_of: Vec<usize>,
+    nseg: usize,
+    repeat: Vec<bool>,
+    skippable: Vec<bool>,
+}
+
+impl Graph {
+    fn new(segs: &[Spec]) -> Graph {
+        let mut g = Graph { letter: vec![], seg: vec![], last: vec![], start_of: vec![], nseg: segs.len(), repeat: vec![], skippable: vec![] };
+        for (i, (seq, rep, plus)) in segs.iter().enumerate() {
+            g.start_of.push(g.letter.len());
+            g.repeat.push(*rep);
+            g.skippable.push((*rep && !*plus) || seq.is_empty());
+            for (j, &b) in seq.iter().enumerate() {
+                g.letter.push(b);
+                g.seg.push(i);
+                g.last.push(j + 1 == seq.len());
+            }
+        }
+        g
+    }
+
+    fn end(&self) -> usize {
+        self.letter.len()
+    }
+
+    /// states reachable at the start of segment i without reading (empty repeats are skipped)
+    fn entry(&self, mut i: usize) -> Vec<usize> {
+        let mut v = vec![];
+        loop {
+            if i == self.nseg {
+                v.push(self.end());
+                return v;
+            }
+            if self.start_of.get(i).is_some_and(|&s| s < self.end() && self.seg[s] == i) {
+                v.push(self.start_of[i]);
+            }
+            if !self.skippable[i] {
+                return v;
+            }
+            i += 1;
+        }
+    }
+
+    /// states after state s has been read (or deleted); the flag says a unit was completed
+    fn next(&self, s: usize) -> Vec<(usize, bool)> {
+        let i = self.seg[s];
+        if !self.last[s] {
+            return vec![(s + 1, false)];
+        }
+        let mut v: Vec<(usize, bool)> = vec![];
+        if self.repeat[i] {
+            v.push((self.start_of[i], true));
+        }
+        v.extend(self.entry(i + 1).into_iter().map(|t| (t, self.repeat[i])));
+        v
+    }
+}
+
+#[derive(Clone)]
+struct Cell {
+    cost: u32,
+    copies: [u32; 4],
+}
+
+const INF: u32 = u32::MAX / 4;
+
+fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>]) -> Vec<Vec<Cell>> {
+    let n = g.end() + 1;
+    let blank = Cell { cost: INF, copies: [0; 4] };
+    let mut d = vec![vec![blank.clone(); n]; seq.len() + 1];
+    for &s in init {
+        d[0][s].cost = 0;
+    }
+    let bump = |c: &Cell, s: usize, done: bool| {
+        let mut x = c.clone();
+        if done {
+            if let Some(k) = rep_index[g.seg[s]] {
+                if k < 4 {
+                    x.copies[k] += 1;
+                }
+            }
+        }
+        x
+    };
+    for p in 0..=seq.len() {
+        // deletions inside the column (repeat until nothing improves: cycles have positive cost)
+        for _ in 0..4 {
+            let mut changed = false;
+            for s in 0..g.end() {
+                if d[p][s].cost >= INF {
+                    continue;
+                }
+                for (t, done) in g.next(s) {
+                    let c = d[p][s].cost + 1;
+                    if c < d[p][t].cost {
+                        let x = bump(&d[p][s], s, done);
+                        d[p][t] = Cell { cost: c, copies: x.copies };
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if p == seq.len() {
+            break;
+        }
+        let b = seq[p];
+        for s in 0..g.end() {
+            if d[p][s].cost >= INF {
+                continue;
+            }
+            let here = d[p][s].clone();
+            // insertion: read a base, stay
+            if here.cost + 1 < d[p + 1][s].cost {
+                d[p + 1][s] = Cell { cost: here.cost + 1, copies: here.copies };
+            }
+            let m = if fits(g.letter[s], b) { 0 } else { 1 };
+            for (t, done) in g.next(s) {
+                let c = here.cost + m;
+                if c < d[p + 1][t].cost {
+                    let x = bump(&here, s, done);
+                    d[p + 1][t] = Cell { cost: c, copies: x.copies };
+                }
+            }
+        }
+    }
+    d
+}
+
+fn segs_of(segments: &[Segment]) -> (Vec<Spec>, Vec<Option<usize>>) {
+    let mut k = 0;
+    let mut idx = vec![];
+    let v = segments
+        .iter()
+        .map(|s| {
+            idx.push(if s.repeat {
+                k += 1;
+                Some(k - 1)
+            } else {
+                None
+            });
+            (s.seq.clone(), s.repeat, s.at_least_one)
+        })
+        .collect();
+    (v, idx)
+}
+
+/// a stretch between the two flanks: every base is explained by the structure
+pub fn spanning(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
+    let (s, idx) = segs_of(segments);
+    let g = Graph::new(&s);
+    let d = run(&g, seq, &g.entry(0), &idx);
+    let c = &d[seq.len()][g.end()];
+    let nrep = idx.iter().flatten().count();
+    (c.cost < INF).then(|| Parse { copies: c.copies[..nrep].to_vec(), cost: c.cost, open: None })
+}
+
+/// a stretch after the left flank that runs out inside the structure (free end)
+pub fn from_left(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
+    let (s, idx) = segs_of(segments);
+    let g = Graph::new(&s);
+    let d = run(&g, seq, &g.entry(0), &idx);
+    let row = &d[seq.len()];
+    let nrep = idx.iter().flatten().count();
+    // the cheapest end; on a tie the one furthest into the structure
+    let (best, cell) = row.iter().enumerate().take(g.end()).min_by(|a, b| a.1.cost.cmp(&b.1.cost).then(b.0.cmp(&a.0)))?;
+    if cell.cost >= INF {
+        return None;
+    }
+    let open = idx[g.seg[best]].or_else(|| (0..g.seg[best]).rev().find_map(|i| idx[i]));
+    Some(Parse { copies: cell.copies[..nrep].to_vec(), cost: cell.cost, open })
+}
+
+/// a stretch before the right flank that starts inside the structure: the structure and the
+/// stretch read backwards
+pub fn from_right(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
+    let rev: Vec<Segment> = segments
+        .iter()
+        .rev()
+        .map(|s| {
+            let mut x = s.clone();
+            x.seq.reverse();
+            x
+        })
+        .collect();
+    let r: Vec<u8> = seq.iter().rev().copied().collect();
+    let mut p = from_left(&rev, &r)?;
+    let nrep = p.copies.len();
+    p.copies.reverse();
+    p.open = p.open.map(|k| nrep - 1 - k);
+    Some(p)
+}
+
+/// a read made of one repeat unit only (any start in the unit): edit cost against it
+pub fn in_repeat(unit: &[u8], seq: &[u8]) -> u32 {
+    let s = vec![(unit.to_vec(), true, false)];
+    let g = Graph::new(&s);
+    let all: Vec<usize> = (0..unit.len()).collect();
+    let d = run(&g, seq, &all, &[Some(0)]);
+    d[seq.len()].iter().take(g.end()).map(|c| c.cost).min().unwrap_or(INF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(seq: &str, repeat: bool) -> Segment {
+        Segment { seq: seq.as_bytes().to_vec(), repeat, at_least_one: false, id: String::new(), ref_start: 0, ref_end: 0, rare: false }
+    }
+
+    #[test]
+    fn counts_units_of_htt() {
+        let s = vec![seg("CAG", true), seg("CAACAG", false), seg("CCG", true)];
+        let x = format!("{}CAACAG{}", "CAG".repeat(19), "CCG".repeat(7));
+        assert_eq!(spanning(&s, x.as_bytes()).unwrap(), Parse { copies: vec![19, 7], cost: 0, open: None });
+        // one sequencing error does not change the count
+        let y = x.replacen("CAGCAGCAG", "CAGCTGCAG", 1);
+        assert_eq!(spanning(&s, y.as_bytes()).unwrap().copies, vec![19, 7]);
+        // a read that ends in the CAG run gives a lower bound on it
+        let z = "CAG".repeat(30);
+        let p = from_left(&s, z.as_bytes()).unwrap();
+        assert_eq!((p.copies[0], p.open), (30, Some(0)));
+        let p = from_right(&s, format!("{}CAACAG{}", "AG".to_string() + &"CAG".repeat(10), "CCG".repeat(8)).as_bytes()).unwrap();
+        assert_eq!((p.copies[1], p.open), (8, Some(0)));
+        assert_eq!(in_repeat(b"CAG", "AGCAGCAGCAGCAGCAGCA".as_bytes()), 0);
+        assert!(in_repeat(b"CAG", b"ACGTTGCAAGTCCGATGCA") > 5);
+    }
+
+    #[test]
+    fn empty_repeat_and_iupac_units() {
+        let s = vec![seg("A", true), seg("GAA", true)];
+        assert_eq!(spanning(&s, "GAA".repeat(9).as_bytes()).unwrap().copies, vec![0, 9]);
+        let r = vec![seg("AARRG", true)];
+        assert_eq!(spanning(&r, b"AAAGGAAGAGAAAGG").unwrap().copies, vec![3]);
+        let n = vec![seg("GCN", true)];
+        assert_eq!(spanning(&n, b"GCAGCGGCTGCC").unwrap().copies, vec![4]);
+    }
+}

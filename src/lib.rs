@@ -8,6 +8,7 @@ pub mod input;
 pub mod mcp;
 pub mod mt;
 pub mod pileup;
+pub mod repeats;
 pub mod runlog;
 pub mod sites;
 pub mod y;

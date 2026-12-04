@@ -19,7 +19,7 @@ fn links_resolve_and_commands_documented() {
         }
     }
     let cmds = std::fs::read_to_string(dir.join("befehle.md")).unwrap();
-    for c in ["mt", "y", "html", "diag", "mcp"] {
+    for c in ["mt", "y", "repeats", "html", "diag", "mcp"] {
         assert!(cmds.contains(&format!("## loci-wgs {c}\n")), "command {c} without section in docs/befehle.md");
     }
 }

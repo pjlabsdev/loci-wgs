@@ -7,4 +7,14 @@ description = "Besondere Genorte aus WGS: Wiederholungs-Expansionen, mtDNA- und 
 repository = "https://github.com/pjlabsdev/loci-wgs"
 authors = ["Peter Jungwirth <info@pjlabs.dev>"]
 
+[lib]
+name = "lociwgs"
+path = "src/lib.rs"
+
 [dependencies]
+noodles = { version = "0.119", features = ["bam", "cram", "sam", "bgzf", "core", "fasta", "csi"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+opt-level = 3

@@ -1,0 +1,9 @@
+//! loci-wgs: special loci from whole-genome sequencing. mtDNA and Y haplogroups, repeat
+//! expansions and pharmacogenes, on a shared core: reading a target region from BAM/CRAM, a pileup
+//! with normalised indels, and catalogues of known variants with a scoring.
+
+pub mod input;
+pub mod mt;
+pub mod pileup;
+pub mod sites;
+pub mod y;

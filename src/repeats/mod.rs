@@ -110,13 +110,19 @@ pub const PARTIAL: usize = 8;
 
 /// the read stretch ends with the first k bases of the right flank (k from PARTIAL to FLANK - 1,
 /// at most one mismatch): k
-fn partial_end(tail: &[u8], ra: &[u8], unit: &[u8]) -> Option<usize> {
-    (PARTIAL..ra.len()).rev().find(|&k| k <= tail.len() && tail[tail.len() - k..].iter().zip(&ra[..k]).filter(|(a, b)| a != b).count() <= 1 && align::in_repeat(unit, &tail[tail.len() - k..]) > 1)
+fn partial_end(tail: &[u8], ra: &[u8], units: &[&[u8]]) -> Option<usize> {
+    (PARTIAL..ra.len()).rev().find(|&k| k <= tail.len() && tail[tail.len() - k..].iter().zip(&ra[..k]).filter(|(a, b)| a != b).count() <= 1 && units.iter().all(|u| align::in_repeat(u, &tail[tail.len() - k..]) > 1))
 }
 
 /// the read stretch starts with the last k bases of the left flank: k
-fn partial_start(head: &[u8], la: &[u8], unit: &[u8]) -> Option<usize> {
-    (PARTIAL..la.len()).rev().find(|&k| k <= head.len() && head[..k].iter().zip(&la[la.len() - k..]).filter(|(a, b)| a != b).count() <= 1 && align::in_repeat(unit, &head[..k]) > 1)
+fn partial_start(head: &[u8], la: &[u8], units: &[&[u8]]) -> Option<usize> {
+    (PARTIAL..la.len()).rev().find(|&k| k <= head.len() && head[..k].iter().zip(&la[la.len() - k..]).filter(|(a, b)| a != b).count() <= 1 && units.iter().all(|u| align::in_repeat(u, &head[..k]) > 1))
+}
+
+/// LOCI_STR_PARTIAL=0 checks a partial flank only against the repeat next to it, as before (the
+/// end of the CNBP left flank, GAGACAGA, fits the CAGA repeat behind the CAGG one)
+fn partial_all_units() -> bool {
+    std::env::var("LOCI_STR_PARTIAL").map(|v| v != "0").unwrap_or(true)
 }
 
 struct Evidence {
@@ -135,6 +141,7 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
     let units: Vec<&Vec<u8>> = l.repeats().map(|s| &s.seq).collect();
     // the trimming check of flanking reads cuts whole units of the longest unit
     let umax = units.iter().map(|u| u.len()).max().unwrap_or(1);
+    let all_units: Vec<&[u8]> = units.iter().map(|u| u.as_slice()).collect();
     for seq in reads {
         ev.read_len = ev.read_len.max(seq.len());
         let lp = find(seq, la, FLANK_MISMATCHES).map(|p| p + FLANK);
@@ -146,11 +153,11 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
         // PARTIAL bases of it the read spans the repeat; otherwise its last (first) PARTIAL
         // bases may be flank and are left out of the lower bound
         let (lp, rp, cut_l, cut_r) = match (lp, rp) {
-            (Some(a), None) => match partial_end(&seq[a..], ra, units[units.len() - 1]) {
+            (Some(a), None) => match partial_end(&seq[a..], ra, if partial_all_units() { &all_units } else { &all_units[all_units.len() - 1..] }) {
                 Some(k) => (Some(a), Some(seq.len() - k), 0, 0),
                 None => (Some(a), None, 0, PARTIAL),
             },
-            (None, Some(b)) => match partial_start(&seq[..b], la, units[0]) {
+            (None, Some(b)) => match partial_start(&seq[..b], la, if partial_all_units() { &all_units } else { &all_units[..1] }) {
                 Some(k) => (Some(k), Some(b), 0, 0),
                 None => (None, Some(b), PARTIAL, 0),
             },
@@ -631,6 +638,16 @@ mod tests {
             assert_eq!(p.open, Some(2), "{tail}");
             assert_eq!(stable(&p, 2, |t| align::from_left(&segs, &tail.as_bytes()[..tail.len() - t]), 4, tail.len(), false), w, "{tail}");
         }
+    }
+
+    #[test]
+    fn partial_flank_that_fits_a_later_repeat() {
+        // 1000G HG01993 CNBP: a read starting CAGACAGACAGA... fits the last 8 bases of the left
+        // flank (GAGACAGA) with one mismatch; it is the CAGA repeat, not the flank
+        let la = b"GGGGACAAAGTGAGACAGA";
+        let head = format!("{}{}", "CAGA".repeat(5), "CA".repeat(20));
+        assert!(partial_start(head.as_bytes(), la, &[b"CAGG"]).is_some());
+        assert_eq!(partial_start(head.as_bytes(), la, &[b"CAGG", b"CAGA", b"CA"]), None);
     }
 
     #[test]

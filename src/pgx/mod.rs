@@ -18,6 +18,20 @@ pub const FLANK: usize = 12;
 pub const MIN_MAPQ: u8 = 10;
 /// chance that a read shows another allele than it carries (sequencing or alignment error)
 pub const READ_ERROR: f64 = 0.02;
+/// error of a read at an indel whose alleles differ in length (repeat slippage, as the UGT1A1 TA
+/// repeat: in 1000G 30x, samples homozygous for one TA length have up to 15 % reads one TA off,
+/// e.g. HG01507 23 TA7 and 4 TA6 reads; heterozygous ones mostly 25-50 %)
+pub const INDEL_ERROR: f64 = 0.06;
+
+/// LOCI_PGX_INDEL_ERR=0: the same read error at every position, as before
+fn indel_error() -> bool {
+    std::env::var("LOCI_PGX_INDEL_ERR").map(|v| v != "0").unwrap_or(true)
+}
+
+/// read error at a position: higher where the alleles differ in length
+fn error_at(v: &defs::Variant) -> f64 {
+    if indel_error() && v.alleles.iter().any(|a| a.len() != v.alleles[0].len()) { INDEL_ERROR } else { READ_ERROR }
+}
 /// a named allele with more choices than this at its open positions keeps them all at once
 pub const MAX_CHOICES: usize = 16;
 /// genes whose named alleles are single variants that combine on one chromosome (as PharmCAT)
@@ -149,9 +163,9 @@ fn edit(a: &[u8], b: &[u8]) -> usize {
 }
 
 /// genotype log10 likelihoods of a position from its reads per allele: gl[a][b]
-fn genotype_lik(reads: &[u32]) -> Vec<Vec<f64>> {
+fn genotype_lik(reads: &[u32], err: f64) -> Vec<Vec<f64>> {
     let n = reads.len();
-    let p = |k: usize, a: usize| if k == a { 1.0 - READ_ERROR } else { READ_ERROR / (n - 1).max(1) as f64 };
+    let p = |k: usize, a: usize| if k == a { 1.0 - err } else { err / (n - 1).max(1) as f64 };
     (0..n).map(|a| (0..n).map(|b| reads.iter().enumerate().map(|(k, &c)| c as f64 * (0.5 * p(k, a) + 0.5 * p(k, b)).log10()).sum()).collect()).collect()
 }
 
@@ -202,7 +216,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
         }
         obs.push(counts);
     }
-    let gls: Vec<Vec<Vec<f64>>> = obs.iter().map(|c| genotype_lik(c)).collect();
+    let gls: Vec<Vec<Vec<f64>>> = obs.iter().zip(&g.variants).map(|(c, v)| genotype_lik(c, error_at(v))).collect();
     // every pair of named alleles: at each position the best genotype the pair allows
     let na = g.alleles.len();
     let score = |i: usize, j: usize| -> f64 {
@@ -253,7 +267,8 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
         }
         let p = |h: &(usize, Vec<usize>), v: usize, k: usize| {
             let n = g.variants[v].alleles.len();
-            let hit = |x: usize| if x == k { 1.0 - READ_ERROR } else { READ_ERROR / (n - 1).max(1) as f64 };
+            let e = error_at(&g.variants[v]);
+            let hit = |x: usize| if x == k { 1.0 - e } else { e / (n - 1).max(1) as f64 };
             if h.1.is_empty() { g.alleles[h.0].allows[v].iter().map(|&x| hit(x)).fold(0.0, f64::max) } else { hit(h.1[v]) }
         };
         let prob: Vec<Vec<f64>> = haps.iter().map(|h| frags.iter().map(|f| f.iter().map(|&(v, k)| p(h, v, k)).product()).collect()).collect();
@@ -428,7 +443,17 @@ mod tests {
         assert_eq!(segment(0, &ins, b"ACGTAATTGC", 2, 6).unwrap(), b"GTAATT".to_vec());
         assert_eq!(edit(b"GTAATT", b"GTTT"), 2);
         // 10 reads of each allele: heterozygous
-        let gl = genotype_lik(&[10, 10]);
+        let gl = genotype_lik(&[10, 10], READ_ERROR);
         assert!(gl[0][1] > gl[0][0] + 5.0 && gl[0][1] > gl[1][1] + 5.0);
+    }
+
+    #[test]
+    fn slipped_repeat_reads_keep_a_homozygous_call() {
+        // UGT1A1 TA6, TA5, TA7, TA8 (HG01507): 4 reads TA6, 23 reads TA7
+        let reads = [4, 0, 23, 0];
+        let gl = genotype_lik(&reads, INDEL_ERROR);
+        assert!(gl[2][2] > gl[0][2]);
+        let gl = genotype_lik(&reads, READ_ERROR);
+        assert!(gl[0][2] > gl[2][2]);
     }
 }

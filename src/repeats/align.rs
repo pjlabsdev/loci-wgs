@@ -91,6 +91,12 @@ struct Cell {
 
 const INF: u32 = u32::MAX / 4;
 
+/// cheaper, or as cheap with more copies in the earlier repeats: equal parses of an interrupted
+/// repeat (a CAGA among CAGG in CNBP) are then split the same way in every read
+fn better(c: u32, copies: &[u32; 4], cell: &Cell) -> bool {
+    c < cell.cost || (c == cell.cost && copies > &cell.copies)
+}
+
 fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>]) -> Vec<Vec<Cell>> {
     let n = g.end() + 1;
     let blank = Cell { cost: INF, copies: [0; 4] };
@@ -119,8 +125,8 @@ fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>]) -> Ve
                 }
                 for (t, done) in g.next(s) {
                     let c = d[p][s].cost + 1;
-                    if c < d[p][t].cost {
-                        let x = bump(&d[p][s], s, done);
+                    let x = bump(&d[p][s], s, done);
+                    if better(c, &x.copies, &d[p][t]) {
                         d[p][t] = Cell { cost: c, copies: x.copies };
                         changed = true;
                     }
@@ -140,14 +146,14 @@ fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>]) -> Ve
             }
             let here = d[p][s].clone();
             // insertion: read a base, stay
-            if here.cost + 1 < d[p + 1][s].cost {
+            if better(here.cost + 1, &here.copies, &d[p + 1][s]) {
                 d[p + 1][s] = Cell { cost: here.cost + 1, copies: here.copies };
             }
             let m = if fits(g.letter[s], b) { 0 } else { 1 };
             for (t, done) in g.next(s) {
                 let c = here.cost + m;
-                if c < d[p + 1][t].cost {
-                    let x = bump(&here, s, done);
+                let x = bump(&here, s, done);
+                if better(c, &x.copies, &d[p + 1][t]) {
                     d[p + 1][t] = Cell { cost: c, copies: x.copies };
                 }
             }

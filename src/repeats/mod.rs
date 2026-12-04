@@ -678,6 +678,19 @@ mod tests {
     }
 
     #[test]
+    fn interval_over_lengths_the_call_leaves_out() {
+        // 1000G NA10846 C9ORF72: 24 spanning reads of 2 GGGGCC (one of 4), 20 flanking reads up
+        // to 13; the father is 8/12. The interval of the second allele reaches past 8
+        let mut exact = vec![2; 24];
+        exact.push(4);
+        let fl = [(3, 1), (4, 3), (6, 2), (7, 1), (8, 3), (9, 2), (10, 2), (11, 3), (12, 2), (13, 1)];
+        let bounds: Vec<u32> = fl.iter().flat_map(|&(b, n)| std::iter::repeat_n(b, n)).collect();
+        let v = genotype_pos("C9ORF72", b"GGGGCC", 2, &exact, &bounds, 0, 2, 150, 0, 25.0 / 2.0 / 98.0);
+        let ci = v.ci.unwrap();
+        assert!(ci[1][1] >= 8, "{ci:?} {:?}", v.genotype);
+    }
+
+    #[test]
     fn long_allele_from_flanking_reads() {
         // 1000G HG02764 TBP (mother 34/34): 5 spanning reads, the 34 allele in only one of them,
         // flanking reads up to 35 GCA; spanning reads first gave 32/32

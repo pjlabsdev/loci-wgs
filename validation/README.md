@@ -30,7 +30,7 @@ validation/scripts/fetch.sh validation/data/y_samples.txt 23 kg/ychr
 
 # loci-wgs on every sample (trees and markers as in docs/daten.md, REF = GRCh38 with chrM and chrY)
 for s in $(cat validation/data/mt_samples.txt); do loci-wgs mt kg/mt/$s.cram phylotree-17.2 out/$s --ref REF.fa -t 1; done
-for s in $(cat str_samples.txt); do loci-wgs repeats kg/str/$s.cram outs/$s --ref REF.fa -t 1 --sex male|female; done   # sex from the pedigree
+for s in $(cat validation/data/str_samples.txt); do loci-wgs repeats kg/str/$s.cram outs/$s --ref REF.fa -t 1 --sex male|female; done   # sex from the pedigree
 for s in $(cat validation/data/y_samples.txt); do loci-wgs y kg/ychr/$s.cram tree.json new_positions.txt outy/$s --ref REF.fa -t 1; done
 
 # the tables

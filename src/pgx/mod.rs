@@ -18,6 +18,8 @@ pub const FLANK: usize = 12;
 pub const MIN_MAPQ: u8 = 10;
 /// chance that a read shows another allele than it carries (sequencing or alignment error)
 pub const READ_ERROR: f64 = 0.02;
+/// a named allele with more choices than this at its open positions keeps them all at once
+pub const MAX_CHOICES: usize = 16;
 /// genes whose named alleles are single variants that combine on one chromosome (as PharmCAT)
 pub const COMBINATION: &[&str] = &["CACNA1S", "CFTR", "DPYD", "RYR1"];
 /// a position with fewer reads is reported as low coverage
@@ -225,16 +227,49 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
                 (!f.is_empty()).then_some(f)
             })
             .collect();
-        // chance of each read pair under each named allele
-        let p = |a: &defs::Named, v: usize, k: usize| {
+        // a named allele that allows several alleles at a position (IUPAC, "A or B") is one
+        // chromosome with one of them: each choice is a haplotype of its own, and a pair of
+        // named alleles scores as its best pair of choices (1000G: NUDT15*3 with or without the
+        // GAGTCG duplication must not take both in one sample)
+        let mut haps: Vec<(usize, Vec<usize>)> = vec![];
+        for (ai, a) in g.alleles.iter().enumerate() {
+            let multi: Vec<usize> = (0..a.allows.len()).filter(|&v| a.allows[v].len() > 1).collect();
+            let n: usize = multi.iter().map(|&v| a.allows[v].len()).product();
+            if n > MAX_CHOICES {
+                // too many choices: the allele keeps every option at once
+                haps.push((ai, vec![]));
+                continue;
+            }
+            for c in 0..n {
+                let mut pick: Vec<usize> = a.allows.iter().map(|x| x[0]).collect();
+                let mut r = c;
+                for &v in &multi {
+                    let m = a.allows[v].len();
+                    pick[v] = a.allows[v][r % m];
+                    r /= m;
+                }
+                haps.push((ai, pick));
+            }
+        }
+        let p = |h: &(usize, Vec<usize>), v: usize, k: usize| {
             let n = g.variants[v].alleles.len();
-            a.allows[v].iter().map(|&x| if x == k { 1.0 - READ_ERROR } else { READ_ERROR / (n - 1).max(1) as f64 }).fold(0.0, f64::max)
+            let hit = |x: usize| if x == k { 1.0 - READ_ERROR } else { READ_ERROR / (n - 1).max(1) as f64 };
+            if h.1.is_empty() { g.alleles[h.0].allows[v].iter().map(|&x| hit(x)).fold(0.0, f64::max) } else { hit(h.1[v]) }
         };
-        let prob: Vec<Vec<f64>> = g.alleles.iter().map(|a| frags.iter().map(|f| f.iter().map(|&(v, k)| p(a, v, k)).product()).collect()).collect();
+        let prob: Vec<Vec<f64>> = haps.iter().map(|h| frags.iter().map(|f| f.iter().map(|&(v, k)| p(h, v, k)).product()).collect()).collect();
+        let mut best = vec![vec![f64::NEG_INFINITY; na]; na];
+        for x in 0..haps.len() {
+            for y in x..haps.len() {
+                let (i, j) = (haps[x].0.min(haps[y].0), haps[x].0.max(haps[y].0));
+                let ll: f64 = prob[x].iter().zip(&prob[y]).map(|(a, b)| (0.5 * a + 0.5 * b).log10()).sum();
+                if ll > best[i][j] {
+                    best[i][j] = ll;
+                }
+            }
+        }
         for i in 0..na {
             for j in i..na {
-                let ll: f64 = prob[i].iter().zip(&prob[j]).map(|(x, y)| (0.5 * x + 0.5 * y).log10()).sum();
-                all.push((ll, i, j));
+                all.push((best[i][j], i, j));
             }
         }
     } else {

@@ -182,6 +182,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_TRACE", "none (subjects followed in detail: mtDNA polymorphisms such as 16189C, Y markers such as M269)"),
     ("LOCI_LANG", "from LANG (first language of the page PREFIX.html: de or en)"),
     ("LOCI_NO_UPDATE", "unset (1: no check for a newer release at the start)"),
+    ("LOCI_MT_WINDOWS", "unset (0: the hard mtDNA regions are read from the pileup alone, not as read sequences)"),
 ];
 
 /// header of a run: tool, version, commit, platform, command, parameters, inputs, reference

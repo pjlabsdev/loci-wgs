@@ -26,6 +26,25 @@ pub struct Classification {
     pub missing: Vec<String>,
     /// polymorphisms of the sample that the best haplogroup does not expect (private or unknown)
     pub extra: Vec<String>,
+    /// the nodes from the root to the best haplogroup with their polymorphisms and whether the
+    /// sample shows them
+    pub path: Vec<PathNode>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PathNode {
+    pub haplogroup: String,
+    pub polys: Vec<PathPoly>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PathPoly {
+    pub poly: String,
+    pub weight: f64,
+    /// in the sample (for a back mutation `X!`: X is absent)
+    pub found: bool,
+    /// a hotspot or a position not covered: left out of the score
+    pub not_scored: bool,
 }
 
 pub fn position(poly: &str) -> Option<usize> {
@@ -104,5 +123,22 @@ pub fn classify(tree: &Tree, prof: &Profile, keep: usize) -> Classification {
     let key = |p: &String| (position(p).unwrap_or(0), p.clone());
     missing.sort_by_key(key);
     extra.sort_by_key(key);
-    Classification { tree: tree.id.clone(), best, runners_up: hits.iter().skip(1).take(keep).map(|h| h.1.clone()).collect(), missing, extra }
+    let path = tree
+        .path(bi)
+        .into_iter()
+        .skip(1)
+        .map(|n| PathNode {
+            haplogroup: tree.nodes[n].name.clone(),
+            polys: tree.nodes[n]
+                .polys
+                .iter()
+                .map(|p| {
+                    let b = p.trim_end_matches('!');
+                    let back = b.len() != p.len();
+                    PathPoly { poly: p.clone(), weight: tree.weight(p), found: prof.polys.contains(b) != back, not_scored: !usable(b) }
+                })
+                .collect(),
+        })
+        .collect();
+    Classification { tree: tree.id.clone(), best, runners_up: hits.iter().skip(1).take(keep).map(|h| h.1.clone()).collect(), missing, extra, path }
 }

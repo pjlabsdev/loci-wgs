@@ -16,6 +16,7 @@ pub const CODES: &[Code] = &[
     Code { code: "LO-E017", what: "reference missing for CRAM", cause: "the CRAM file needs the reference FASTA it was compressed against, with its .fai index", fix: "give the reference FASTA with --ref and create its index with samtools faidx" },
     Code { code: "LO-E019", what: "unsupported reference build", cause: "chrM is not the rCRS (16569 bases, e.g. hg19 Yoruba chrM) or chrY is not GRCh38", fix: "give reads aligned to GRCh38 (or another build with rCRS as chrM for the mtDNA part)" },
     Code { code: "LO-E020", what: "results cannot be written", cause: "the output folder does not exist or is read-only, or the disk is full", fix: "choose a writable folder with free space as OUTPREFIX" },
+    Code { code: "LO-E021", what: "earlier result or log not found", cause: "loci-wgs html or diag was given a PREFIX without PREFIX.mt.json / PREFIX.y.json or their run logs", fix: "give the same OUTPREFIX as the run (without .mt.json)" },
     Code { code: "LO-E030", what: "tree or marker data missing", cause: "the folder of the mtDNA tree (tree.xml, weights.txt, rcrs.fasta) or the Y tree and marker list cannot be read", fix: "download the data as described in docs/daten.md and give their paths" },
     Code { code: "LO-E031", what: "too few reads", cause: "chrM has (almost) no usable reads, or chrY has none (a sample without Y chromosome)", fix: "give whole-genome reads; for women the Y part reports no haplogroup" },
     Code { code: "LO-E099", what: "internal error", cause: "a state the program does not expect (a bug)", fix: "send the diagnostic package (loci-wgs diag PREFIX) with a description to the issue tracker" },
@@ -62,6 +63,30 @@ mod tests {
         for c in CODES {
             assert!(seen.insert(c.code), "{} twice", c.code);
             assert!(doc.contains(c.code), "{} not in docs/fehlercodes.md", c.code);
+        }
+    }
+
+    /// every code the program can stop with is in the list (and so in the manual)
+    #[test]
+    fn every_code_used_is_listed() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let t = std::fs::read_to_string(&p).unwrap();
+                    for (i, _) in t.match_indices("\"LO-E") {
+                        let c = &t[i + 1..i + 8];
+                        if !c[4..].bytes().all(|b| b.is_ascii_digit()) {
+                            continue;
+                        }
+                        assert!(super::find(c).is_some(), "{c} in {} is not in CODES", p.display());
+                    }
+                }
+            }
         }
     }
 }

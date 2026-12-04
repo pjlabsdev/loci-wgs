@@ -3,6 +3,7 @@
 //! with normalised indels, and catalogues of known variants with a scoring.
 
 pub mod errors;
+pub mod html;
 pub mod input;
 pub mod mcp;
 pub mod mt;

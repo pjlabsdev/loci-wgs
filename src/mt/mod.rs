@@ -21,6 +21,8 @@ pub struct MtResult {
     pub contig: String,
     pub reads: crate::pileup::ReadCounts,
     pub mean_depth: f64,
+    /// mean depth of each 100 bases (the last block has 69)
+    pub depth_per_100bp: Vec<u32>,
     pub not_covered: usize,
     pub variants: Vec<call::Variant>,
     pub profile: Vec<String>,
@@ -128,6 +130,10 @@ pub fn run(o: &Options) -> Result<MtResult, Fail> {
         contig,
         reads: pile.reads.clone(),
         mean_depth,
+        depth_per_100bp: (0..RCRS_LEN).step_by(100).map(|a| {
+            let b = (a + 100).min(RCRS_LEN);
+            ((a..b).map(|i| pile.depth(i) as f64).sum::<f64>() / (b - a) as f64).round() as u32
+        }).collect(),
         not_covered: not_covered.len(),
         variants,
         profile,

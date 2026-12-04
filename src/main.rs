@@ -6,6 +6,7 @@ use serde_json::json;
 
 const USAGE: &str = "loci-wgs mt INPUT.bam|INPUT.cram TREE_DIR OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
   loci-wgs y INPUT.bam|INPUT.cram TREE.json POSITIONS.txt OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
+  loci-wgs html PREFIX
   loci-wgs diag PREFIX
   loci-wgs mcp   (MCP server on stdio)";
 
@@ -16,6 +17,7 @@ fn main() {
         Some("--version") | Some("-V") => println!("loci-wgs {}", env!("CARGO_PKG_VERSION")),
         Some("mt") => run_mt(&args[1..]),
         Some("y") => run_y(&args[1..]),
+        Some("html") => lociwgs::html::run(&args[1..]),
         Some("diag") => runlog::diag(&args[1..]),
         Some("mcp") => lociwgs::mcp::run(),
         _ => {
@@ -78,6 +80,14 @@ fn write(path: &str, text: &str) -> String {
     path.to_string()
 }
 
+/// the result page with both parts as far as they exist; a failure costs the page, not the result
+fn page(prefix: &str, out: &mut Vec<String>) {
+    match lociwgs::html::write(prefix) {
+        Ok(p) => out.push(p),
+        Err(e) => runlog::warn("html", &e),
+    }
+}
+
 fn sample_name(prefix: &str) -> String {
     std::path::Path::new(prefix).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
@@ -107,6 +117,7 @@ fn run_y(args: &[String]) {
         r.path_conflicts.len()
     );
     out.push(write(&format!("{prefix}.y.tsv"), &tsv));
+    page(prefix, &mut out);
     eprintln!("{name}: Y haplogroup {hg} (score {sc:.3}), {} markers covered, {:.1} s", r.markers_covered, runlog::secs());
     runlog::finish(true, out);
 }
@@ -145,6 +156,7 @@ fn run_mt(args: &[String]) {
     out.push(write(&format!("{prefix}.mt.tsv"), &tsv));
     // the profile in Haplogrep's hsd format, to classify the same calls with Haplogrep 3
     out.push(write(&format!("{prefix}.mt.hsd"), &format!("{name}\t1-16569\t?\t{}\n", r.profile.join("\t"))));
+    page(prefix, &mut out);
     eprintln!("{name}: mt haplogroup {} (score {:.3}), mean depth {:.0}, {} variants, {:.1} s", h.best.haplogroup, h.best.score, r.mean_depth, r.variants.len(), runlog::secs());
     runlog::finish(true, out);
 }

@@ -24,5 +24,14 @@ fn mt_variants_notation_and_haplogroup() {
     // the same result for every thread count
     let r1 = lociwgs::mt::run(&lociwgs::mt::Options { threads: 1, ..o }).unwrap();
     assert_eq!(serde_json::to_string(&r).unwrap(), serde_json::to_string(&r1).unwrap());
+    // the result page from the result file: both languages, the tabs without JavaScript, the figure
+    let pre = d.join("S1");
+    let pre = pre.to_str().unwrap();
+    std::fs::write(format!("{pre}.mt.json"), serde_json::to_string_pretty(&r).unwrap()).unwrap();
+    let page = std::fs::read_to_string(lociwgs::html::write(pre).unwrap()).unwrap();
+    for want in ["<main lang=\"de\"", "<main lang=\"en\"", "id=\"T-d\"", "mt-Haplogruppe", "309.1C", "Figure 1:"] {
+        assert!(page.contains(want), "{want} missing in the page");
+    }
+    assert_eq!(page.matches("<svg").count(), 4, "map and heteroplasmies, in each language");
     let _ = std::fs::remove_dir_all(&d);
 }

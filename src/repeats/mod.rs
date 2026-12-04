@@ -263,7 +263,7 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
         }
         // one such read may be a read with errors
         if foreign.len() < 2 {
-            fits.extend(foreign.drain(..));
+            fits.append(&mut foreign);
         }
         ev.bounds[0] = fits;
         ev.foreign[0] = foreign;

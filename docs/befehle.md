@@ -18,6 +18,8 @@ mtDNA variants with their level and the haplogroup. `TREE_DIR` is the unpacked P
 | `--min-baseq N` | bases below this quality are not counted (default 20) |
 | `--trace LIST` | follow subjects in the log, e.g. `16189C,73G` (also `LOCI_TRACE`) |
 
+`LOCI_MT_WINDOWS=0` reads the hard regions from the pileup alone ([method](verfahren.md)).
+
 ## loci-wgs y
 
 ```

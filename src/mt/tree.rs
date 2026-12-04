@@ -92,6 +92,22 @@ impl Tree {
         v
     }
 
+    /// names (without `!`) on the path to `i` and on every node below it
+    pub fn expected_or_below(&self, i: usize) -> HashSet<String> {
+        let mut set: HashSet<String> = self.expected(i).into_iter().collect();
+        for (j, n) in self.nodes.iter().enumerate() {
+            let mut k = Some(j);
+            while let Some(x) = k {
+                if x == i {
+                    set.extend(n.polys.iter().map(|p| p.trim_end_matches('!').to_string()));
+                    break;
+                }
+                k = self.nodes[x].parent;
+            }
+        }
+        set
+    }
+
     /// the polymorphisms a sample of haplogroup `i` carries relative to rCRS (back mutations applied)
     pub fn expected(&self, i: usize) -> Vec<String> {
         let mut set: Vec<String> = Vec::new();

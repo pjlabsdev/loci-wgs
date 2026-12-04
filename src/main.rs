@@ -154,6 +154,7 @@ fn run_repeats(args: &[String]) {
         }
     }
     out.push(write(&format!("{prefix}.repeats.tsv"), &tsv));
+    page(prefix, &mut out);
     eprintln!("{name}: {} repeat loci, sex {} ({}), {:.1} s", r.loci.len(), r.sex, r.sex_from, runlog::secs());
     runlog::finish(true, out);
 }

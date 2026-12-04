@@ -1,4 +1,4 @@
-//! `PREFIX.html`: the result page, built only from `PREFIX.mt.json`, `PREFIX.y.json` and their run
+//! `PREFIX.html`: the result page, built only from `PREFIX.mt.json`, `PREFIX.y.json`, `PREFIX.repeats.json` and their run
 //! logs (whichever exist). One self-contained file (fonts embedded), German and English and the
 //! tabs "Result / Details" to switch without JavaScript, light and dark, print with page numbers.
 use serde_json::Value;
@@ -355,6 +355,53 @@ fn fig_y_path(y: &Value, de: bool) -> String {
     s
 }
 
+/// repeats: per repeat the alleles (with their 95 % interval) and the reference length
+fn fig_repeats(r: &Value, de: bool) -> String {
+    let t = |d: &'static str, e: &'static str| if de { d } else { e };
+    let mut rows: Vec<(String, f64, Vec<(f64, f64, f64)>, String)> = vec![];
+    for l in list(&r["loci"]) {
+        for v in list(&l["variants"]) {
+            let g: Vec<f64> = list(&v["genotype"]).iter().map(num).collect();
+            let ci: Vec<Value> = list(&v["ci"]);
+            let al: Vec<(f64, f64, f64)> = g.iter().enumerate().map(|(i, &a)| ci.get(i).map(|c| (a, num(&c[0]), num(&c[1]))).unwrap_or((a, a, a))).collect();
+            let label = format!("{} ({})", val(&v["id"]), val(&v["unit"]));
+            rows.push((label, num(&v["reference_copies"]), al, list(&v["genotype"]).iter().map(val).collect::<Vec<_>>().join(" / ")));
+        }
+    }
+    let (w, l, pw) = (860.0, 190.0, 560.0);
+    let rh = 16.0;
+    let top = 10.0;
+    let bottom = top + rh * rows.len() as f64;
+    let h = bottom + 44.0;
+    let max = nice_top(rows.iter().flat_map(|r| std::iter::once(r.1).chain(r.2.iter().map(|a| a.2))).fold(10.0, f64::max));
+    // square-root axis: most repeats have 5-40 copies, expansions hundreds
+    let x = |v: f64| l + (v.clamp(0.0, max) / max).sqrt() * pw;
+    let mut s = format!("<svg viewBox=\"0 0 {w} {h:.0}\" width=\"{w}\" role=\"img\" aria-label=\"{}\">", t("Repeat-Längen je Allel", "Repeat lengths per allele"));
+    let mut tv: Vec<f64> = vec![0.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0].into_iter().filter(|v| *v <= max).collect();
+    if tv.len() > 7 {
+        tv.remove(1);
+    }
+    for v in tv {
+        s.push_str(&format!("<line class=\"grid\" x1=\"{:.1}\" y1=\"{top}\" x2=\"{:.1}\" y2=\"{bottom:.1}\"/><line class=\"axl\" x1=\"{:.1}\" y1=\"{bottom:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/><text class=\"ax\" x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{v:.0}</text>", x(v), x(v), x(v), x(v), bottom + 4.0, x(v), bottom + 17.0));
+    }
+    s.push_str(&format!("<line class=\"axl\" x1=\"{l}\" y1=\"{bottom:.1}\" x2=\"{}\" y2=\"{bottom:.1}\"/>", l + pw));
+    for (i, (label, rc, al, gt)) in rows.iter().enumerate() {
+        let yy = top + rh * i as f64 + rh / 2.0;
+        s.push_str(&format!("<text class=\"gt\" x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>", l - 10.0, yy + 4.0, esc(label)));
+        s.push_str(&format!("<circle class=\"vm\" cx=\"{:.1}\" cy=\"{yy:.1}\" r=\"4\"><title>{}: {rc:.0}</title></circle>", x(*rc), t("Referenz", "reference")));
+        for (k, (a, lo, hi)) in al.iter().enumerate() {
+            let dy = if al.len() == 2 { if k == 0 { -2.5 } else { 2.5 } } else { 0.0 };
+            if hi > lo {
+                s.push_str(&format!("<line class=\"ci\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>", x(*lo), yy + dy, x(*hi), yy + dy));
+            }
+            s.push_str(&format!("<line class=\"vp\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"><title>{}: {a:.0} ({lo:.0}-{hi:.0})</title></line>", x(*a), yy - 6.0, x(*a), yy + 6.0, esc(label)));
+        }
+        s.push_str(&format!("<text class=\"vl\" x=\"{:.1}\" y=\"{:.1}\">{}</text>", l + pw + 12.0, yy + 4.0, esc(gt)));
+    }
+    s.push_str(&format!("<text class=\"axt\" x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{}</text></svg>", l + pw / 2.0, h - 4.0, t("KOPIEN DER EINHEIT (WURZEL-ACHSE)", "COPIES OF THE UNIT (SQUARE-ROOT AXIS)")));
+    s
+}
+
 fn grid(head: &[String], rows: &[Vec<String>]) -> String {
     let numeric = |c: &str| {
         let c = c.trim();
@@ -389,6 +436,8 @@ pub struct Data {
     pub y: Option<Value>,
     pub mt_log: Vec<Value>,
     pub y_log: Vec<Value>,
+    pub rep: Option<Value>,
+    pub rep_log: Vec<Value>,
 }
 
 fn header_of(log: &[Value]) -> Option<&Value> {
@@ -406,14 +455,14 @@ fn one(d: &Data, de: bool) -> String {
     o.push_str(&format!(
         "<div class=\"ruo\">{}</div>\n<div class=\"eyebrow\">{}</div><h1>{}</h1>\n",
         t("Nur für die Forschung · keine Diagnose", "Research use only · not for diagnosis"),
-        t("Haplogruppen aus dem Genom", "Haplogroups from the genome"),
+        t("Zielregionen aus dem Genom", "Target regions from the genome"),
         esc(&d.sample)
     ));
     let mut inputs: Vec<String> = vec![];
     let mut in_tip: Vec<String> = vec![];
     let mut version = String::from("-");
     let mut commit = String::from("unknown");
-    for log in [&d.mt_log, &d.y_log] {
+    for log in [&d.mt_log, &d.y_log, &d.rep_log] {
         if let Some(h) = header_of(log) {
             version = val(&h["version"]);
             commit = val(&h["commit"]);
@@ -432,6 +481,9 @@ fn one(d: &Data, de: bool) -> String {
     }
     if let Some(s) = seconds_of(&d.y_log) {
         times.push(format!("Y {s:.1} s"));
+    }
+    if let Some(s) = seconds_of(&d.rep_log) {
+        times.push(format!("Repeats {s:.1} s"));
     }
     let dash = || "-".to_string();
     let cells = [
@@ -563,13 +615,28 @@ fn one(d: &Data, de: bool) -> String {
             o.push_str(&format!("<div class=\"panel prose\"><p>{}</p></div>\n", t("Keine Y-Haplogruppe: kein Marker im abgeleiteten Zustand (Probe ohne Y-Chromosom oder zu wenige Reads).", "No Y haplogroup: no marker in the derived state (sample without a Y chromosome or too few reads).")));
         }
     }
+    if let Some(r) = &d.rep {
+        o.push_str(&format!(
+            "<h2>{}</h2>\n<div class=\"panel fig\">{}<div class=\"keys\"><span><i class=\"vp\"></i>{}</span><span><i class=\"ci\"></i>{}</span><span><i class=\"vm\"></i>{}</span></div><p class=\"note\">{}</p></div>\n",
+            t("Repeat-Längen", "Repeat lengths"),
+            fig_repeats(r, de),
+            t("Allel", "allele"),
+            t("95-%-Intervall", "95 % interval"),
+            t("Referenz", "reference"),
+            if de {
+                format!("Figure 4: Kopien der Repeat-Einheit je Allel an den {} Repeats des Katalogs ({}), Wurzel-Achse. Ein Allel nur aus Reads mit einer Flanke (Evidenz flanking) ist länger als die Reads und hat ein weites Intervall. Keine Bewertung als normal oder krankhaft. Quelle: PREFIX.repeats.json (genotype, ci, reference_copies).", r["loci"].as_array().map(|l| l.iter().map(|x| list(&x["variants"]).len()).sum::<usize>()).unwrap_or(0), esc(&val(&r["catalog"])))
+            } else {
+                format!("Figure 4: Copies of the repeat unit per allele at the {} repeats of the catalog ({}), square-root axis. An allele from reads with one flank only (evidence flanking) is longer than the reads and has a wide interval. No assessment as normal or pathogenic. Source: PREFIX.repeats.json (genotype, ci, reference_copies).", r["loci"].as_array().map(|l| l.iter().map(|x| list(&x["variants"]).len()).sum::<usize>()).unwrap_or(0), esc(&val(&r["catalog"])))
+            }
+        ));
+    }
     o.push_str("</section>\n");
     o.push_str(&details_tab(d, de));
     o.push_str(&format!(
         "<footer><p>loci-wgs · PJ Labs · <a href=\"{REPO}\">{REPO}</a></p><p>{}</p><p>{}</p></footer>\n",
         t(
-            "Bäume: PhyloTree Build 17 (van Oven 2015, rCRS-Fassung mit Gewichten von Haplogrep 3, Schönherr et al. 2023); YFull-Baum mit der Markerliste von Yleaf (Ralf et al. 2018).",
-            "Trees: PhyloTree Build 17 (van Oven 2015, rCRS version with the weights of Haplogrep 3, Schönherr et al. 2023); YFull tree with the marker list of Yleaf (Ralf et al. 2018)."
+            "Bäume: PhyloTree Build 17 (van Oven 2015, rCRS-Fassung mit Gewichten von Haplogrep 3, Schönherr et al. 2023); YFull-Baum mit der Markerliste von Yleaf (Ralf et al. 2018). Repeat-Katalog: GRCh38-Katalog von ExpansionHunter (Dolzhenko et al. 2019, Apache License 2.0).",
+            "Trees: PhyloTree Build 17 (van Oven 2015, rCRS version with the weights of Haplogrep 3, Schönherr et al. 2023); YFull tree with the marker list of Yleaf (Ralf et al. 2018). Repeat catalog: GRCh38 variant catalog of ExpansionHunter (Dolzhenko et al. 2019, Apache License 2.0)."
         ),
         t("Nur für die Forschung. Eine Haplogruppe beschreibt die mütterliche oder väterliche Linie, nicht die Herkunft eines Menschen als Ganzes.", "Research use only. A haplogroup describes the maternal or paternal line, not the ancestry of a person as a whole.")
     ));
@@ -672,6 +739,37 @@ fn details_tab(d: &Data, de: bool) -> String {
             ],
         );
     }
+    if let Some(r) = &d.rep {
+        o.push_str(&format!("<h2>{}</h2>\n", t("Repeats", "Repeats")));
+        let dist = |v: &Value| v.as_object().map(|m| m.iter().map(|(k, n)| format!("{k}×{}", val(n))).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let mut rows = vec![];
+        let mut reads = vec![];
+        for l in list(&r["loci"]) {
+            for v in list(&l["variants"]) {
+                let ci = list(&v["ci"]).iter().map(|c| format!("{}-{}", val(&c[0]), val(&c[1]))).collect::<Vec<_>>().join(" / ");
+                rows.push(vec![
+                    esc(&val(&v["id"])),
+                    esc(&format!("{}:{}", val(&l["contig"]), val(&l["start"]))),
+                    esc(&val(&v["unit"])),
+                    val(&v["reference_copies"]),
+                    list(&v["genotype"]).iter().map(val).collect::<Vec<_>>().join(" / "),
+                    if ci.is_empty() { "-".into() } else { ci },
+                    esc(&val(&v["evidence"])),
+                    format!("{} / {} / {}", val(&v["reads"]["spanning"]), val(&v["reads"]["flanking"]), val(&v["reads"]["in_repeat"])),
+                    format!("{:.1}", num(&v["lod"])),
+                ]);
+                reads.push(vec![esc(&val(&v["id"])), format!("<span class=\"seq\">{}</span>", dist(&v["spanning_copies"])), format!("<span class=\"seq\">{}</span>", dist(&v["flanking_copies"]))]);
+            }
+        }
+        table(
+            &mut o,
+            &[t("Repeat", "Repeat"), t("Ort", "Position"), t("Einheit", "Unit"), t("Ref.", "Ref."), t("Allele", "Alleles"), t("95 %", "95 %"), t("Evidenz", "Evidence"), t("Reads über / Flanke / innen", "Reads span / flank / inside"), "LOD"],
+            rows,
+        );
+        o.push_str(&format!("<h2>{}</h2>\n", t("Repeat-Reads je Kopienzahl (Kopien×Reads)", "Repeat reads per copy number (copies×reads)")));
+        table(&mut o, &[t("Repeat", "Repeat"), t("überspannende Reads", "spanning reads"), t("Reads mit einer Flanke (Untergrenze)", "reads with one flank (lower bound)")], reads);
+        o.push_str(&format!("<p class=\"alist\"><b>{}</b>: {} ({})</p>", t("Geschlecht für chrX", "Sex for chrX"), esc(&val(&r["sex"])), esc(&val(&r["sex_from"]))));
+    }
     o.push_str(&format!("<h2>{}</h2>\n", t("Reads", "Reads")));
     let parts: Vec<(&str, &Value)> = [("mt", d.mt.as_ref()), ("Y", d.y.as_ref())].into_iter().filter_map(|(n, v)| v.map(|v| (n, &v["reads"]))).collect();
     let keys = [
@@ -686,11 +784,11 @@ fn details_tab(d: &Data, de: bool) -> String {
     head.extend(parts.iter().map(|p| p.0));
     table(&mut o, &head, keys.iter().map(|(k, lab)| std::iter::once(lab.to_string()).chain(parts.iter().map(|p| val(&p.1[*k]))).collect()).collect());
 
-    let decisions: Vec<&Value> = d.mt_log.iter().chain(d.y_log.iter()).filter(|e| e["kind"] == "decision" && !e["subject"].as_str().is_some_and(|s| s.starts_with("window "))).collect();
+    let decisions: Vec<&Value> = d.mt_log.iter().chain(d.y_log.iter()).chain(d.rep_log.iter()).filter(|e| e["kind"] == "decision" && !e["subject"].as_str().is_some_and(|s| s.starts_with("window "))).collect();
     if !decisions.is_empty() {
         o.push_str(&format!("<h2>{}</h2>\n<div class=\"panel prose\">", t("Entscheidungen des Programms", "Decisions of the program")));
         if de {
-            o.push_str("<p>Aus den Protokollen PREFIX.mt.log.jsonl und PREFIX.y.log.jsonl, im Wortlaut (Englisch).</p>");
+            o.push_str("<p>Aus den Protokollen PREFIX.mt.log.jsonl, PREFIX.y.log.jsonl und PREFIX.repeats.log.jsonl, im Wortlaut (Englisch).</p>");
         }
         o.push_str("<ul>");
         for e in decisions {
@@ -698,7 +796,7 @@ fn details_tab(d: &Data, de: bool) -> String {
         }
         o.push_str("</ul></div>\n");
     }
-    for (name, log) in [("mt", &d.mt_log), ("Y", &d.y_log)] {
+    for (name, log) in [("mt", &d.mt_log), ("Y", &d.y_log), ("Repeats", &d.rep_log)] {
         if let Some(hd) = header_of(log) {
             o.push_str(&format!("<h2>{} ({name})</h2>\n", t("Parameter des Laufs", "Parameters of the run")));
             let mut rows: Vec<Vec<String>> = vec![];
@@ -767,9 +865,11 @@ pub fn write(prefix: &str) -> Result<String, String> {
         y: read_json(&format!("{prefix}.y.json")),
         mt_log: read_log(&format!("{prefix}.mt.log.jsonl")),
         y_log: read_log(&format!("{prefix}.y.log.jsonl")),
+        rep: read_json(&format!("{prefix}.repeats.json")),
+        rep_log: read_log(&format!("{prefix}.repeats.log.jsonl")),
     };
-    if d.mt.is_none() && d.y.is_none() {
-        return Err(format!("{prefix}.mt.json, {prefix}.y.json: no result found"));
+    if d.mt.is_none() && d.y.is_none() && d.rep.is_none() {
+        return Err(format!("{prefix}.mt.json, {prefix}.y.json, {prefix}.repeats.json: no result found"));
     }
     let out = format!("{prefix}.html");
     std::fs::write(&out, render(&d)).map_err(|e| format!("{out}: {e}"))?;
@@ -779,7 +879,7 @@ pub fn write(prefix: &str) -> Result<String, String> {
 /// `loci-wgs html PREFIX`: the page again, e.g. after an update of the program
 pub fn run(a: &[String]) {
     let Some(p) = a.first() else { crate::errors::fail("LO-E001", "usage: loci-wgs html PREFIX") };
-    let prefix = p.trim_end_matches(".html").trim_end_matches(".json").trim_end_matches(".mt").trim_end_matches(".y");
+    let prefix = p.trim_end_matches(".html").trim_end_matches(".json").trim_end_matches(".mt").trim_end_matches(".y").trim_end_matches(".repeats");
     match write(prefix) {
         Ok(out) => eprintln!("[html] wrote {out}"),
         Err(e) if e.contains("no result") => crate::errors::fail("LO-E021", &e),

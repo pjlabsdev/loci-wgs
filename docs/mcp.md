@@ -4,7 +4,7 @@
 
 ## run_start
 
-Starts a run. `part` (mt or y), `input` (BAM/CRAM), `prefix`, `tree` (mt: tree folder; y: tree.json), `markers` (y: marker list), optional `reference`, `threads`, `trace`. Returns a `run_id`.
+Starts a run. `part` (mt, y or repeats), `input` (BAM/CRAM), `prefix`, `tree` (mt: tree folder; y: tree.json), `markers` (y: marker list), optional `reference` (needed for CRAM and for repeats), `catalog` and `sex` (repeats), `threads`, `trace`. Returns a `run_id`.
 
 ## run_status
 
@@ -16,7 +16,7 @@ Stops a run this server started. Partial files stay. The only changing action.
 
 ## result_read
 
-The result `PREFIX.mt.json` or `PREFIX.y.json` (`part`).
+The result `PREFIX.mt.json`, `PREFIX.y.json` or `PREFIX.repeats.json` (`part`).
 
 ## log_read
 
@@ -24,7 +24,7 @@ Events of the run log, filtered by kind, step, contained text and sequence numbe
 
 ## explain
 
-Everything the run recorded about a subject: `haplogroup`, `notation`, or a traced polymorphism or marker.
+Everything the run recorded about a subject: `haplogroup`, `notation`, a repeat (`HTT`: its call with the reads behind it), or a traced polymorphism or marker.
 
 ## version
 

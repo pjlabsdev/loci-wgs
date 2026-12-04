@@ -40,7 +40,7 @@ One line: sample, haplogroup, score, markers covered, derived, ancestral, confli
 
 ## PREFIX.html
 
-The result page of both parts, built only from the files above and the run logs: tab *Result* with the haplogroups, the mtDNA figure (variants over the depth), the path in the tree with found and missing polymorphisms, the heteroplasmies with their 95 % interval and the Y markers per node of the path; tab *Details* with all variants, the hard regions read as sequences, the next haplogroups, the Y markers against the path, the reads, the decisions of the program and the parameters. German and English; switches work without JavaScript; prints with page numbers.
+The result page of all parts run with the same prefix, built only from the result files and the run logs: tab *Result* with the haplogroups, the mtDNA figure (variants over the depth), the path in the tree with found and missing polymorphisms, the heteroplasmies with their 95 % interval, the Y markers per node of the path and the repeat lengths per allele with their interval; tab *Details* with all variants, the repeat calls and their reads per copy number, the hard regions read as sequences, the next haplogroups, the Y markers against the path, the reads, the decisions of the program and the parameters. German and English; switches work without JavaScript; prints with page numbers.
 
 
 ## Repeats: PREFIX.repeats.json and PREFIX.repeats.tsv

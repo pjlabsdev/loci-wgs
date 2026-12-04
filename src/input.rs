@@ -56,6 +56,8 @@ fn has_index(path: &str) -> bool {
     p(&format!("{path}.bai")).is_file() || p(&format!("{path}.csi")).is_file() || p(&format!("{stem}.bai")).is_file()
 }
 
+use std::collections::HashMap;
+
 fn cram_repo(reference: Option<&str>) -> std::io::Result<noodles::fasta::Repository> {
     use noodles::fasta;
     Ok(match reference {
@@ -205,14 +207,55 @@ fn decode_container(c: &noodles::cram::io::reader::Container, repo: &noodles::fa
     Ok((n, out))
 }
 
+/// LOCI_REF_WINDOWS=0: the whole reference sequence of each contig is read, as before
+fn ref_windows() -> bool {
+    std::env::var("LOCI_REF_WINDOWS").map(|v| v != "0").unwrap_or(true)
+}
+
+/// reference for CRAM decoding that reads only the stretches the chosen slices cover, zero
+/// elsewhere and ending with the last stretch; the cache is emptied when the containers move to
+/// the next contig (1000G 30x, 31 repeat loci on 18 contigs: whole contigs 2.5 GB and 2.8 s
+/// reading). The slice MD5 that noodles checks guards every stretch that is used
+struct Windows {
+    path: String,
+    lens: HashMap<Vec<u8>, usize>,
+    win: HashMap<Vec<u8>, Vec<(usize, usize)>>,
+}
+
+impl noodles::fasta::repository::Adapter for Windows {
+    fn get(&mut self, name: &[u8]) -> Option<std::io::Result<noodles::fasta::Record>> {
+        use noodles::fasta::record::{Definition, Sequence};
+        let len = *self.lens.get(name)?;
+        Some((|| {
+            let mut rd = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(&self.path)?;
+            let Some(win) = self.win.get(name) else {
+                // a contig no chosen slice names: read it whole
+                let region = String::from_utf8_lossy(name).parse().map_err(other)?;
+                return rd.query(&region);
+            };
+            // up to the end of the last stretch only: noodles copies the sequence into its cache
+            let end = win.iter().map(|w| w.1).max().unwrap_or(0).min(len);
+            let mut seq = vec![0u8; end];
+            for &(a, b) in win {
+                let region = format!("{}:{}-{}", String::from_utf8_lossy(name), a + 1, b).parse().map_err(other)?;
+                let rec = rd.query(&region)?;
+                let s = rec.sequence().as_ref();
+                seq[a..a + s.len()].copy_from_slice(s);
+            }
+            Ok(noodles::fasta::Record::new(Definition::new(name.to_vec(), None), Sequence::from(seq)))
+        })())
+    }
+}
+
 fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], indexed: bool, threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
     use std::io::{Seek, SeekFrom};
-    let repo = cram_repo(reference)?;
     let file = std::fs::File::open(path)?;
     let mut rd = noodles::cram::io::Reader::new(std::io::BufReader::with_capacity(4 << 20, file));
     let h = rd.read_header()?;
     let want = selector(&h, regions)?;
     // container offsets of the regions (with index), or every container (without)
+    let mut spans: HashMap<Vec<u8>, Vec<(usize, usize)>> = HashMap::new();
+    let mut contig_of: HashMap<u64, usize> = HashMap::new();
     let offsets: Option<Vec<u64>> = if indexed {
         let index = noodles::cram::fs::read_associated_index(path)?;
         let hit = |r: &noodles::cram::crai::Record| {
@@ -221,12 +264,57 @@ fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], indexe
             let b = a + r.alignment_span();
             want.iter().any(|w| w.0 == id && (w.1 == 0 && w.2 == usize::MAX || (a < w.2 && b > w.1)))
         };
-        let mut v: Vec<u64> = index.iter().filter(|r| hit(r)).map(|r| r.offset()).collect();
-        v.sort_unstable();
-        v.dedup();
-        Some(v)
+        let chosen: Vec<&noodles::cram::crai::Record> = index.iter().filter(|r| hit(r)).collect();
+        let offs: std::collections::BTreeSet<u64> = chosen.iter().map(|r| r.offset()).collect();
+        for r in &chosen {
+            if let Some(id) = r.reference_sequence_id() {
+                contig_of.entry(r.offset()).or_insert(id);
+            }
+        }
+        // every slice of a chosen container is decoded: its span is needed
+        for r in index.iter().filter(|r| offs.contains(&r.offset())) {
+            let (Some(id), Some(st)) = (r.reference_sequence_id(), r.alignment_start()) else { continue };
+            if let Some((name, _)) = h.reference_sequences().get_index(id) {
+                let a = st.get() - 1;
+                spans.entry(name.to_vec()).or_default().push((a, a + r.alignment_span()));
+            }
+        }
+        Some(offs.into_iter().collect())
     } else {
         None
+    };
+    let windowed = indexed && reference.is_some() && ref_windows();
+    let repo = match reference {
+        Some(src) if windowed => {
+            let mut lens = HashMap::new();
+            for l in std::fs::read_to_string(format!("{src}.fai"))?.lines() {
+                let mut it = l.split('\t');
+                if let (Some(n), Some(x)) = (it.next(), it.next()) {
+                    lens.insert(n.as_bytes().to_vec(), x.parse::<usize>().map_err(other)?);
+                }
+            }
+            for v in spans.values_mut() {
+                v.sort_unstable();
+                let mut m: Vec<(usize, usize)> = vec![];
+                for &(a, b) in v.iter() {
+                    match m.last_mut() {
+                        Some(l) if a <= l.1 => l.1 = l.1.max(b),
+                        _ => m.push((a, b)),
+                    }
+                }
+                *v = m;
+            }
+            // clamp to the contig
+            for (n, v) in spans.iter_mut() {
+                let len = lens.get(n).copied().unwrap_or(0);
+                v.retain(|x| x.0 < len);
+                for x in v.iter_mut() {
+                    x.1 = x.1.min(len);
+                }
+            }
+            noodles::fasta::Repository::new(Windows { path: src.to_string(), lens, win: spans })
+        }
+        _ => cram_repo(reference)?,
     };
     let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, noodles::cram::io::reader::Container)>(threads * 2);
     let rx = std::sync::Mutex::new(rx);
@@ -247,9 +335,18 @@ fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], indexe
         drop(otx);
         // a reader thread sends containers; this thread hands the reads on in file order
         let offsets = &offsets;
+        let (repo_r, contig_of) = (&repo, &contig_of);
         let reader = s.spawn(move || -> std::io::Result<()> {
             let mut i = 0usize;
-            let mut send = |c| -> bool {
+            let mut last: Option<usize> = None;
+            let mut send = |c: noodles::cram::io::reader::Container, contig: Option<usize>| -> bool {
+                // the containers come by position: a contig once left is not needed again
+                if let Some(x) = contig {
+                    if last.is_some_and(|l| l != x) {
+                        repo_r.clear();
+                    }
+                    last = Some(x);
+                }
                 let ok = tx.send((i, c)).is_ok();
                 i += 1;
                 ok
@@ -259,14 +356,14 @@ fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], indexe
                     for &o in offs {
                         rd.get_mut().seek(SeekFrom::Start(o))?;
                         let mut c = noodles::cram::io::reader::Container::default();
-                        if rd.read_container(&mut c)? == 0 || !send(c) {
+                        if rd.read_container(&mut c)? == 0 || !send(c, if windowed { contig_of.get(&o).copied() } else { None }) {
                             break;
                         }
                     }
                 }
                 None => loop {
                     let mut c = noodles::cram::io::reader::Container::default();
-                    if rd.read_container(&mut c)? == 0 || !send(c) {
+                    if rd.read_container(&mut c)? == 0 || !send(c, None) {
                         break;
                     }
                 },

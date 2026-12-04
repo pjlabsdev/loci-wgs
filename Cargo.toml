@@ -28,3 +28,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.release]
 opt-level = 3
+
+# noodles-fasta 0.68.0 with one change: the reference repository keeps the sequence the adapter
+# returns instead of a copy (vendor/README.md)
+[patch.crates-io]
+noodles-fasta = { path = "vendor/noodles-fasta" }

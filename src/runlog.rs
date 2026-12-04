@@ -182,6 +182,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_TRACE", "none (subjects followed in detail: mtDNA polymorphisms such as 16189C, Y markers such as M269)"),
     ("LOCI_LANG", "from LANG (first language of the page PREFIX.html: de or en)"),
     ("LOCI_NO_UPDATE", "unset (1: no check for a newer release at the start)"),
+    ("LOCI_REF_WINDOWS", "1 (0: CRAM decoding reads the whole reference contig; 1: with an index only the stretches of the chosen slices)"),
     ("LOCI_MT_WINDOWS", "unset (0: the hard mtDNA regions are read from the pileup alone, not as read sequences)"),
     ("LOCI_STR_SEX", "unset (0: sex for the chrX repeats from the reads holding a flank instead of all reads)"),
     ("LOCI_STR_STABLE", "1 (0: copies of the repeats a flanking read passed count as exact without the trimming check)"),

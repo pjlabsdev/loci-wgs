@@ -119,7 +119,7 @@ fn find_edit_end(read: &[u8], anchor: &[u8], max: u32) -> Option<usize> {
     let m = anchor.len();
     let mut col: Vec<u32> = (0..=m as u32).collect();
     let mut ends: Vec<u32> = Vec::with_capacity(read.len());
-    for (j, &c) in read.iter().enumerate() {
+    for &c in read {
         let mut diag = col[0];
         col[0] = 0;
         for i in 1..=m {

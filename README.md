@@ -11,7 +11,7 @@ Teil von PJ Labs: Jedes externe Werkzeug der Genom-Auswertung wird durch ein eig
 In Entwicklung, noch kein Release.
 
 - **mtDNA-Haplogruppe** (`loci-wgs mt`) und **Y-Haplogruppe** (`loci-wgs y`) aus BAM/CRAM laufen. 1000 Genomes 30x: Mutter und Kind gleich in 100 von 100 Trios, Vater und Sohn gleich in 49 von 49 Paaren, Y passend zu Poznik et al. 2016 in 111 von 112 Männern ([Validierung](validation/README.md), Tabellen in `validation/results/2026-12/`).
-- **Wiederholungs-Expansionen** (`loci-wgs repeats`, 31 Loci des ExpansionHunter-Katalogs): Mendel-Prüfung an 200 Trios, exakt passend in 93,2 % (Prüfsatz), innerhalb einer Kopie 96,4 %. Am schwächsten sind Loci mit Allelen über der Readlänge (CNBP, RFC1).
+- **Wiederholungs-Expansionen** (`loci-wgs repeats`, 31 Loci des ExpansionHunter-Katalogs): Mendel-Prüfung an 200 Trios, exakt passend in 93,8 % (Prüfsatz), innerhalb einer Kopie 97,0 %. Am schwächsten sind Loci mit Allelen über der Readlänge (CNBP, RFC1).
 - **Pharmakogene** (`loci-wgs pgx`, 17 Gene aus den PharmCAT-Definitionen): Diplotypen der 200 Trios Mendel-passend in 97,8 %, mit gleichwertigen Diplotypen (Phase offen) 99,6 %. CYP2D6 und Kopienzahl-Allele fehlen noch.
 - Der Vergleich mit Haplogrep 3, Yleaf, ExpansionHunter und Aldy auf denselben Daten steht noch aus.
 - [So arbeitet das Programm, Schritt für Schritt](docs/ablauf.html) (im Browser öffnen)

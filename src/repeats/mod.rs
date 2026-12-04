@@ -324,6 +324,13 @@ fn stable_parse() -> bool {
 fn stable(p: &align::Parse, o: usize, parse: impl Fn(usize) -> Option<align::Parse>, unit: usize, len: usize, back: bool) -> (usize, u32) {
     let mut open = o;
     let mut bound = p.copies[o];
+    // too short to cut (CAGGCAGG ends as 2 CAGG, 0 CAGA, open CA): open in the first repeat
+    if 3 * unit > len && trim_short() {
+        let first = if back { p.copies.len() - 1 } else { 0 };
+        if first != o {
+            return (first, p.copies[first]);
+        }
+    }
     for t in [unit, 2 * unit] {
         if t + 2 * unit > len {
             break;
@@ -337,6 +344,12 @@ fn stable(p: &align::Parse, o: usize, parse: impl Fn(usize) -> Option<align::Par
         }
     }
     (open, bound)
+}
+
+/// LOCI_STR_SHORT=0 keeps the passed copies of a flanking read too short for the trimming check,
+/// as before
+fn trim_short() -> bool {
+    std::env::var("LOCI_STR_SHORT").map(|v| v != "0").unwrap_or(true)
 }
 
 /// LOCI_STR_SEX=0 infers the sex from the reads holding a flank, as before
@@ -638,6 +651,9 @@ mod tests {
             assert_eq!(p.open, Some(2), "{tail}");
             assert_eq!(stable(&p, 2, |t| align::from_left(&segs, &tail.as_bytes()[..tail.len() - t]), 4, tail.len(), false), w, "{tail}");
         }
+        // too short to cut: 2 CAGG and the read ends; before, 2 CAGG and 0 CAGA counted as exact
+        let p = align::from_left(&segs, b"CAGGCAGG").unwrap();
+        assert_eq!(stable(&p, p.open.unwrap(), |t| align::from_left(&segs, &b"CAGGCAGG"[..8 - t]), 4, 8, false), (0, 2));
     }
 
     #[test]

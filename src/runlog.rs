@@ -186,6 +186,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_SEX", "unset (0: sex for the chrX repeats from the reads holding a flank instead of all reads)"),
     ("LOCI_STR_STABLE", "1 (0: copies of the repeats a flanking read passed count as exact without the trimming check)"),
     ("LOCI_STR_PARTIAL", "1 (0: a partial flank at a read end is checked only against the repeat next to it)"),
+    ("LOCI_STR_SHORT", "1 (0: a flanking read too short for the trimming check keeps the copies of the repeats it passed)"),
     ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_STR_POS", "unset (0: repeat genotypes from the spanning reads first, without the read-position model)"),
 ];

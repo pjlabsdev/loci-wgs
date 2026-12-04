@@ -352,6 +352,11 @@ fn trim_short() -> bool {
     std::env::var("LOCI_STR_SHORT").map(|v| v != "0").unwrap_or(true)
 }
 
+/// LOCI_STR_CI_ALL=0 takes the 95 % interval only over the allowed lengths, as before
+fn ci_all() -> bool {
+    std::env::var("LOCI_STR_CI_ALL").map(|v| v != "0").unwrap_or(true)
+}
+
 /// LOCI_STR_SEX=0 infers the sex from the reads holding a flank, as before
 fn sex_from_all_reads() -> bool {
     std::env::var("LOCI_STR_SEX").map(|v| v != "0").unwrap_or(true)
@@ -490,10 +495,16 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
         }
     }
     let g = best.1;
-    // 95 % interval per allele: chi-square 3.84 / 2 in ln = 0.83 in log10
+    // 95 % interval per allele: chi-square 3.84 / 2 in ln = 0.83 in log10. Over every length,
+    // not only the allowed ones: the rule for allowed alleles guards the call against noise, but
+    // an allele it leaves out can still fit the reads (1000G NA10846 C9ORF72: 25 spanning reads
+    // of 2 GGGGCC, 20 flanking reads up to 13, father 8/12; GC-rich long alleles lose spanning
+    // reads). LOCI_STR_CI_ALL=0: only the allowed lengths, as before
+    let every: Vec<u32> = (0..=lmax).collect();
+    let ci_over = if ci_all() { &every } else { &allowed };
     let ci: Vec<[u32; 2]> = (0..g.len())
         .map(|i| {
-            let inside: Vec<u32> = allowed
+            let inside: Vec<u32> = ci_over
                 .iter()
                 .copied()
                 .filter(|&l| {

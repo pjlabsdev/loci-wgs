@@ -293,6 +293,162 @@ fn genotype(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32
     }
 }
 
+/// LOCI_STR_POS=0 switches the read-position model off (genotypes from spanning reads first, as
+/// before it)
+pub fn pos_model() -> bool {
+    std::env::var("LOCI_STR_POS").map(|v| v != "0").unwrap_or(true)
+}
+
+/// start positions of a read of length `r` (bases left for this repeat: the read minus the other
+/// parts of the locus at reference length) that give each kind of evidence on an allele of `l`
+/// copies of a unit of `u` bases. A spanning read holds the full flank on one side and at least
+/// PARTIAL bases on the other; a flanking read ends in the repeat or in the first PARTIAL bases of
+/// the other flank, which are cut, so its bound is below `l`; a read inside holds no flank.
+struct Positions {
+    spanning: f64,
+    /// per bound 0..l-1 (each side)
+    per_bound: f64,
+    bounds: u32,
+    inside: f64,
+}
+
+fn positions(l: u32, u: usize, r: usize) -> Positions {
+    let len = l as i64 * u as i64;
+    let (r, f, p) = (r as i64, FLANK as i64, PARTIAL as i64);
+    // x flank bases on the left, y = r - len - x on the right; both >= p and one >= f
+    let mut spanning = 0i64;
+    for x in p..=(r - len - p).max(p - 1) {
+        let y = r - len - x;
+        if y >= p && (x >= f || y >= f) {
+            spanning += 1;
+        }
+    }
+    // bound b of a left flanking read: floor((end - p) / u), end from 2*max(u,3)+p to len+p-1
+    let lo = (2 * u.max(3)) as i64 / u as i64;
+    let bounds = if (l as i64) > lo { (l as i64 - lo) as u32 } else { 0 };
+    Positions { spanning: spanning as f64, per_bound: u as f64, bounds, inside: (len - r + 1).max(0) as f64 }
+}
+
+/// reads that fit no allele of the genotype (mapping errors, reads of another copy)
+const POS_NOISE: f64 = 0.02;
+
+/// chance of at most n events with mean m
+fn poisson_cdf(n: u32, m: f64) -> f64 {
+    let mut t = (-m).exp();
+    let mut s = t;
+    for k in 1..=n {
+        t *= m / k as f64;
+        s += t;
+    }
+    s
+}
+
+/// chance that a read inside the repeat comes from elsewhere
+const IRR_ELSEWHERE: f64 = 0.05;
+
+/// genotype by the chance of every read given where reads can start: a long allele leaves few
+/// spanning reads and many flanking reads up to its length, so flanking reads count as well
+/// (1000G trios, TBP: alleles of 34 and 36 GCA in 150 bp reads)
+#[allow(clippy::too_many_arguments)]
+fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32], irr: u32, ploidy: u8, read_len: usize, ctx: usize, dens: f64) -> VariantCall {
+    let mut sp: BTreeMap<u32, u32> = BTreeMap::new();
+    for &c in exact {
+        *sp.entry(c).or_default() += 1;
+    }
+    let mut fl: BTreeMap<u32, u32> = BTreeMap::new();
+    for &c in bounds {
+        *fl.entry(c).or_default() += 1;
+    }
+    let u = unit.len().max(1);
+    let r = read_len.saturating_sub(ctx).max(2 * FLANK);
+    let top = sp.keys().chain(fl.keys()).copied().max().unwrap_or(0);
+    // alleles up to past the longest read evidence; with reads inside the repeat up to the length
+    // that explains their number
+    let mut lmax = top + 3;
+    if irr > 0 {
+        lmax = lmax.max(((r + 2 * irr as usize * u * 4) / u) as u32).min(3000 / u as u32);
+    }
+    let pos: Vec<Positions> = (0..=lmax).map(|l| positions(l, u, r)).collect();
+    // chance of one read of each kind and value under one allele, as positions
+    let n_span = |c: u32, l: u32| pos[l as usize].spanning * stutter(c, l);
+    let n_bound = |b: u32, l: u32| {
+        let p = &pos[l as usize];
+        if b < l { p.per_bound } else { p.per_bound * 0.1 * 0.3f64.powi((b - l) as i32) }
+    };
+    let total = |l: u32| {
+        let p = &pos[l as usize];
+        p.spanning + 2.0 * p.per_bound * p.bounds as f64 + p.inside
+    };
+    // an allele that should show in several spanning reads needs at least 2 of them and 10 % (as
+    // in the spanning-read genotyper);
+    let need = 2.max((exact.len() as f64 * 0.1).ceil() as u32);
+    // one that is too long for many may have fewer: allowed while that count is not below 1 %
+    // under the expected number (1000G TBP: 1 spanning read of 34 GCA where 3 are expected)
+    let mut allowed: Vec<u32> = (0..=lmax).filter(|&l| { let n = sp.get(&l).copied().unwrap_or(0); n >= need || poisson_cdf(n, dens * pos[l as usize].spanning) >= 0.01 }).collect();
+    if allowed.is_empty() {
+        allowed = (0..=lmax).collect();
+    }
+    let ll = |g: &[u32]| -> f64 {
+        let tot: f64 = g.iter().map(|&l| total(l)).sum();
+        if tot <= 0.0 {
+            return f64::NEG_INFINITY;
+        }
+        let k = |n: f64| ((1.0 - POS_NOISE) * n / tot + POS_NOISE / 100.0).log10();
+        let mut s = 0.0;
+        for (&c, &m) in &sp {
+            s += m as f64 * k(g.iter().map(|&l| n_span(c, l)).sum());
+        }
+        for (&b, &m) in &fl {
+            s += m as f64 * k(g.iter().map(|&l| n_bound(b, l)).sum());
+        }
+        if irr > 0 {
+            // a read inside the repeat may come from the same unit elsewhere in the genome
+            // (1000G: TCF4 with 9 such reads and clean spanning reads of 11 and 23 copies)
+            let n: f64 = g.iter().map(|&l| pos[l as usize].inside).sum();
+            s += irr as f64 * ((1.0 - IRR_ELSEWHERE) * n / tot + IRR_ELSEWHERE).log10();
+        }
+        s
+    };
+    let mut best: (f64, Vec<u32>) = (f64::NEG_INFINITY, vec![]);
+    let mut second = f64::NEG_INFINITY;
+    if !sp.is_empty() || !fl.is_empty() {
+        for (i, &a) in allowed.iter().enumerate() {
+            let gs: Vec<Vec<u32>> = if ploidy == 1 { vec![vec![a]] } else { allowed[i..].iter().map(|&b| vec![a, b]).collect() };
+            for g in gs {
+                let l = ll(&g);
+                if l > best.0 {
+                    second = best.0;
+                    best = (l, g);
+                } else if l > second {
+                    second = l;
+                }
+            }
+        }
+    }
+    let g = best.1;
+    let evidence = if g.iter().all(|a| sp.get(a).is_some_and(|&n| n > 0)) {
+        "spanning"
+    } else if irr > 0 && g.iter().any(|&a| pos[a as usize].inside > 0.0) {
+        "in_repeat"
+    } else {
+        "flanking"
+    };
+    let support: Vec<u32> = g.iter().map(|a| sp.get(a).copied().unwrap_or(0)).collect();
+    let lod = if second.is_finite() && best.0.is_finite() { best.0 - second } else { 0.0 };
+    VariantCall {
+        id: id.to_string(),
+        unit: String::from_utf8_lossy(unit).to_string(),
+        reference_copies: ref_copies,
+        genotype: g,
+        evidence: evidence.into(),
+        support,
+        reads: ReadsUsed { spanning: exact.len() as u32, flanking: bounds.len() as u32, in_repeat: irr },
+        spanning_copies: sp,
+        flanking_copies: fl,
+        lod,
+    }
+}
+
 fn contig_name(h: &input::Header, c: &str) -> Option<String> {
     [format!("chr{c}"), c.to_string(), c.trim_start_matches("chr").to_string()].into_iter().find(|n| h.contigs.iter().any(|x| &x.name == n))
 }
@@ -365,7 +521,18 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         let mut variants = vec![];
         for (k, s) in l.repeats().enumerate() {
             let rc = ((s.ref_end - s.ref_start) / s.seq.len().max(1)) as u32;
-            let v = genotype(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], ev.irr[k], ploidy, dens, ev.read_len);
+            let v = if pos_model() {
+                // the other parts of the locus at reference length on the nearer side take room
+                // in the read (a read that holds one flank counts the parts it fully passes)
+                let len = |x: &catalog::Segment| if x.repeat { x.ref_end - x.ref_start } else { x.seq.len() };
+                let at = l.segments.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(0);
+                let left: usize = l.segments[..at].iter().map(len).sum();
+                let right: usize = l.segments[at + 1..].iter().map(len).sum();
+                let ctx = left.min(right);
+                genotype_pos(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], ev.irr[k], ploidy, ev.read_len, ctx, dens)
+            } else {
+                genotype(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], ev.irr[k], ploidy, dens, ev.read_len)
+            };
             runlog::trace(&s.id, "repeat", json!({"spanning": v.spanning_copies, "flanking": v.flanking_copies, "in_repeat": ev.irr[k], "genotype": v.genotype}));
             if v.evidence != "spanning" {
                 runlog::decision("repeats_call", &s.id, &format!("{:?}", v.genotype), "allele longer than the spanning reads show", json!({"evidence": v.evidence, "flanking": v.flanking_copies, "in_repeat": ev.irr[k]}));
@@ -376,4 +543,26 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
     }
     step.end(json!({"loci": out.len(), "without_reads": out.iter().filter(|l| l.variants.iter().all(|v| v.genotype.is_empty())).count()}));
     Ok(RepeatsResult { schema: "genome.loci-wgs.repeats.v1", tool: format!("loci-wgs {}", env!("CARGO_PKG_VERSION")), catalog: cat_name, sex, sex_from, loci: out })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_allele_from_flanking_reads() {
+        // 1000G HG02764 TBP (mother 34/34): 5 spanning reads, the 34 allele in only one of them,
+        // flanking reads up to 35 GCA; spanning reads first gave 32/32
+        let exact = [32, 32, 32, 32, 34];
+        let fl = [(2, 1), (3, 1), (4, 3), (6, 1), (8, 6), (10, 1), (12, 1), (14, 2), (15, 2), (16, 2), (17, 2), (19, 2), (20, 1), (21, 2), (23, 1), (24, 1), (25, 2), (26, 2), (27, 1), (28, 2), (29, 1), (30, 1), (31, 2), (32, 2), (33, 2), (35, 1)];
+        let bounds: Vec<u32> = fl.iter().flat_map(|&(b, n)| std::iter::repeat_n(b, n)).collect();
+        let dens = 31.0 / 2.0 / 130.0;
+        let v = genotype_pos("TBP", b"GCA", 37, &exact, &bounds, 0, 2, 150, 0, dens);
+        assert_eq!(v.genotype, vec![32, 34]);
+        assert_eq!(genotype("TBP", b"GCA", 37, &exact, &bounds, 0, 2, dens, 150).genotype, vec![32, 32]);
+        // a noise allele with 2 of 30 spanning reads stays out (ATXN7)
+        let mut e = vec![10; 26];
+        e.extend([4, 4, 3, 5]);
+        assert_eq!(genotype_pos("ATXN7", b"GCA", 10, &e, &[], 0, 2, 150, 0, 0.12).genotype, vec![10, 10]);
+    }
 }

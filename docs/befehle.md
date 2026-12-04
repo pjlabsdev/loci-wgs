@@ -36,6 +36,8 @@ loci-wgs repeats INPUT.bam|INPUT.cram OUTPREFIX --ref REF.fa [--catalog CATALOG.
 
 Repeat lengths at the 31 loci of the built-in catalog (the GRCh38 catalog of ExpansionHunter: HTT, FMR1, C9ORF72, ATXN1-10, DMPK, ...) or of a catalog in the same format. Writes `OUTPREFIX.repeats.json`, `.repeats.tsv` and the run log. In development: not yet compared with ExpansionHunter.
 
+The genotype weighs every read by where reads can start: an allele near the read length leaves few spanning reads and many flanking reads up to its length. `LOCI_STR_POS=0` genotypes from the spanning reads first, as before this model (output then identical).
+
 | option | meaning |
 |---|---|
 | `--ref REF.fa` | reference FASTA with `.fai` (needed: the flanks of each repeat come from it) |

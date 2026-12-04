@@ -183,6 +183,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_LANG", "from LANG (first language of the page PREFIX.html: de or en)"),
     ("LOCI_NO_UPDATE", "unset (1: no check for a newer release at the start)"),
     ("LOCI_MT_WINDOWS", "unset (0: the hard mtDNA regions are read from the pileup alone, not as read sequences)"),
+    ("LOCI_STR_POS", "unset (0: repeat genotypes from the spanning reads first, without the read-position model)"),
 ];
 
 /// header of a run: tool, version, commit, platform, command, parameters, inputs, reference

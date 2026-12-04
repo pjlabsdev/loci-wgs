@@ -11,6 +11,7 @@ use crate::runlog;
 use noodles::sam::alignment::record::cigar::op::Kind;
 use serde::Serialize;
 use serde_json::json;
+use std::collections::HashMap;
 
 /// reference bases on each side of a variant that a read must also hold
 pub const FLANK: usize = 12;
@@ -43,6 +44,26 @@ pub const NOVEL: f64 = 5.0;
 fn novel_variants() -> bool {
     std::env::var("LOCI_PGX_NOVEL").map(|v| v != "0").unwrap_or(true)
 }
+
+/// how often each star allele was called where the reads left no choice (1000 Genomes 30x, the
+/// samples outside the check trios; `loci-wgs-validate pgx-freq`)
+const ALLELE_COUNTS: &str = include_str!("allele_counts.tsv");
+
+/// LOCI_PGX_PRIOR=0: among diplotypes that explain the reads equally the more specific one comes
+/// first, as before; otherwise the one of the more common alleles (1000G 200 trios, Mendel with
+/// the first diplotype only: CYP2B6 *1/*6 before *4/*9, NAT2 and SLCO1B1 likewise)
+fn prior() -> bool {
+    std::env::var("LOCI_PGX_PRIOR").map(|v| v != "0").unwrap_or(true)
+}
+
+/// counts of the star alleles of one gene
+fn allele_counts(gene: &str) -> HashMap<&'static str, f64> {
+    ALLELE_COUNTS.lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        (f.len() == 3 && f[0] == gene).then(|| (f[1], f[2].parse().unwrap_or(0.0)))
+    }).collect()
+}
+
 /// a named allele with more choices than this at its open positions keeps them all at once
 pub const MAX_CHOICES: usize = 16;
 /// genes whose named alleles are single variants that combine on one chromosome (as PharmCAT)
@@ -336,8 +357,19 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
     let spec = |i: usize, j: usize| g.alleles[i].defined + g.alleles[j].defined;
     all.sort_by(|x, y| y.0.total_cmp(&x.0).then(spec(y.1, y.2).cmp(&spec(x.1, x.2))).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
     let name = |i: usize, j: usize| [g.alleles[i].name.clone(), g.alleles[j].name.clone()];
-    let (best_ll, bi, bj) = all.first().copied().unwrap_or((0.0, 0, 0));
     let tie = 1e-6;
+    if prior() && !combination && !all.is_empty() {
+        // among the pairs that explain the reads equally, the one of the more common alleles first
+        let top = all[0].0;
+        let k = all.iter().take_while(|x| top - x.0 < tie).count();
+        if k > 1 {
+            let n = allele_counts(&g.name);
+            let f = |i: usize| n.get(g.alleles[i].name.as_str()).copied().unwrap_or(0.0) + 0.5;
+            // stable: equal products keep the order above
+            all[..k].sort_by(|x, y| (f(y.1) * f(y.2)).total_cmp(&(f(x.1) * f(x.2))));
+        }
+    }
+    let (best_ll, bi, bj) = all.first().copied().unwrap_or((0.0, 0, 0));
     let equal: Vec<[String; 2]> = all.iter().skip(1).filter(|x| best_ll - x.0 < tie).take(20).map(|x| name(x.1, x.2)).collect();
     let next = all.iter().find(|x| best_ll - x.0 >= tie).map(|x| best_ll - x.0).unwrap_or(0.0);
     let alternatives: Vec<Alternative> = all.iter().filter(|x| best_ll - x.0 >= tie).take(5).map(|x| Alternative { diplotype: name(x.1, x.2), below_best: best_ll - x.0 }).collect();
@@ -496,6 +528,14 @@ mod tests {
         // an allele that needs the alt where the reads show none is not helped
         let gl = genotype_lik(&[30, 0], READ_ERROR);
         assert_eq!(novel_gain(&gl, &[1], &[0]), 0.0);
+    }
+
+    #[test]
+    fn common_alleles_come_first_among_equal_diplotypes() {
+        // CYP2B6 *1/*6 and *4/*9 carry the same variants 15 kb apart; *6 is far more common
+        let n = allele_counts("CYP2B6");
+        assert!(n["*1"] * n["*6"] > n["*4"] * n["*9"]);
+        assert!(allele_counts("NO_SUCH_GENE").is_empty());
     }
 
     #[test]

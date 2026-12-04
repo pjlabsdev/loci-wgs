@@ -11,6 +11,8 @@
 //! pgx: a child has one star allele of each gene from the mother and one from the father (G6PD in
 //!     sons only the mother's); for DPYD and the genes reported per variant each variant is
 //!     checked. Counted with the reported diplotype and with any that explains the reads equally.
+//! pgx-freq: how often each star allele is called where the reads leave no choice, from samples
+//!     outside the check trios; loci-wgs pgx takes these counts as prior among equal diplotypes.
 
 use lociwgs::html::wilson;
 use serde_json::Value;
@@ -19,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const USAGE: &str = "loci-wgs-validate mt RESULT_DIR --trios TRIOS.tsv [--dev DEV.txt] [--base RESULT_DIR] [--other NAME=HAPLOGROUPS.tsv]... [--out FILE.tsv]
   loci-wgs-validate repeats RESULT_DIR --trios TRIOS.tsv [--check CHECK_TRIOS.tsv] [--other NAME=EH_JSON_DIR]... [--out FILE.tsv] [--per-locus FILE.tsv]
   loci-wgs-validate pgx RESULT_DIR --trios TRIOS.tsv [--check CHECK_TRIOS.tsv] [--other Aldy=ALDY_DIR] [--out FILE.tsv] [--per-gene FILE.tsv]
+  loci-wgs-validate pgx-freq RESULT_DIR [--exclude TRIOS.tsv]... [--out FILE.tsv]
   loci-wgs-validate y RESULT_DIR --tree TREE.json --positions POSITIONS.txt --truth POZNIK.txt --pairs FATHER_SON.tsv [--dev DEV.txt] [--out FILE.tsv]";
 
 fn die(m: &str) -> ! {
@@ -503,6 +506,41 @@ fn pgx(a: &[String]) {
     }
 }
 
+/// star-allele counts for the prior among diplotypes that explain the reads equally: every
+/// diplotype call without an equal one, from the samples that are in none of the EXCLUDE trios
+fn pgx_freq(a: &[String]) {
+    let dir = a.first().filter(|d| !d.starts_with("--")).unwrap_or_else(|| die("RESULT_DIR missing"));
+    let skip: HashSet<String> = opts(a, "--exclude").iter().flat_map(|p| lines(p)).flat_map(|l| l.split('\t').take(3).map(String::from).collect::<Vec<_>>()).collect();
+    let mut n: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut samples = 0;
+    for (s, v) in results(dir, "pgx") {
+        if skip.contains(&s) {
+            continue;
+        }
+        samples += 1;
+        for (gene, c) in pgx_calls(&v) {
+            if let Pgx::Dip(d) = c {
+                if d.len() == 1 {
+                    for x in &d[0] {
+                        *n.entry((gene.clone(), x.clone())).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut t = format!("# star alleles in {samples} samples of 1000 Genomes 30x (loci-wgs-validate pgx-freq), calls without an equal diplotype\ngene\tallele\tcount\n");
+    for ((g, x), c) in &n {
+        t.push_str(&format!("{g}\t{x}\t{c}\n"));
+    }
+    match opt(a, "--out") {
+        Some(p) => {
+            std::fs::write(&p, t).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+            eprintln!("wrote {p} ({samples} samples)");
+        }
+        None => print!("{t}"),
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.first().map(|s| s.as_str()) {
@@ -510,6 +548,7 @@ fn main() {
         Some("y") => y(&a[1..]),
         Some("repeats") => repeats(&a[1..]),
         Some("pgx") => pgx(&a[1..]),
+        Some("pgx-freq") => pgx_freq(&a[1..]),
         Some("--version") => println!("loci-wgs-validate {}", env!("CARGO_PKG_VERSION")),
         _ => die("which part?"),
     }

@@ -193,6 +193,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_PGX_INDEL_ERR", "1 (0: read error 2 % at every position; 1: 6 % at indels whose alleles differ in length)"),
     ("LOCI_PGX_NOVEL", "1 (0: every alt read the pair does not carry costs the read error; 1: a variant no named allele of the pair carries costs at most 5 log10)"),
+    ("LOCI_PGX_PRIOR", "1 (0: among diplotypes that explain the reads equally the more specific first; 1: the one of the more common alleles, counts from 1000 Genomes)"),
     ("LOCI_STR_POS", "unset (0: repeat genotypes from the spanning reads first, without the read-position model)"),
 ];
 

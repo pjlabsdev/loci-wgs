@@ -1,15 +1,21 @@
 //! loci-wgs command line.
 
-use lociwgs::{mt, pileup::Filters, y};
+use lociwgs::errors::{fail, install_panic_hook};
+use lociwgs::{mt, pileup::Filters, runlog, y};
+use serde_json::json;
 
-const USAGE: &str = "loci-wgs mt INPUT.bam|INPUT.cram TREE_DIR OUTPREFIX [--ref REF.fa] [--min-mapq N] [--min-baseq N]\n  loci-wgs y INPUT.bam|INPUT.cram TREE.json POSITIONS.txt OUTPREFIX [--ref REF.fa] [--min-mapq N] [--min-baseq N]";
+const USAGE: &str = "loci-wgs mt INPUT.bam|INPUT.cram TREE_DIR OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
+  loci-wgs y INPUT.bam|INPUT.cram TREE.json POSITIONS.txt OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
+  loci-wgs diag PREFIX";
 
 fn main() {
+    install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("--version") | Some("-V") => println!("loci-wgs {}", env!("CARGO_PKG_VERSION")),
         Some("mt") => run_mt(&args[1..]),
         Some("y") => run_y(&args[1..]),
+        Some("diag") => runlog::diag(&args[1..]),
         _ => {
             eprintln!("loci-wgs {}\nusage:\n  {USAGE}", env!("CARGO_PKG_VERSION"));
             std::process::exit(1);
@@ -21,18 +27,22 @@ fn opt(args: &[String], key: &str) -> Option<String> {
     args.iter().position(|a| a == key).and_then(|i| args.get(i + 1)).cloned()
 }
 
+const VALUED: &[&str] = &["--ref", "-t", "--threads", "--min-mapq", "--min-baseq", "--trace"];
+
 fn positional(args: &[String]) -> Vec<&String> {
-        let mut v = Vec::new();
-        let mut i = 0;
-        while i < args.len() {
-            if args[i].starts_with("--") || args[i] == "-t" {
-                i += 2;
-            } else {
-                v.push(&args[i]);
-                i += 1;
-            }
+    let mut v = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if VALUED.contains(&args[i].as_str()) {
+            i += 2;
+        } else if args[i].starts_with("--") {
+            fail("LO-E001", &format!("unknown option {}\nusage:\n  {USAGE}", args[i]));
+        } else {
+            v.push(&args[i]);
+            i += 1;
         }
-        v
+    }
+    v
 }
 
 fn threads(args: &[String]) -> usize {
@@ -46,64 +56,92 @@ fn filters(args: &[String]) -> Filters {
     }
 }
 
+/// open the run log next to the results and write its header
+fn start_log(prefix: &str, mode: &str, args: &[String], params: serde_json::Value, inputs: &[&str], reference: Option<&str>) {
+    if let Err(e) = runlog::start(prefix) {
+        fail("LO-E020", &format!("{prefix}.log.jsonl: {e}"));
+    }
+    let trace: Vec<String> = opt(args, "--trace").or_else(|| std::env::var("LOCI_TRACE").ok()).map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    runlog::set_trace(trace);
+    let mut all = vec![format!("loci-wgs {mode}")];
+    all.extend(args.iter().cloned());
+    runlog::header(mode, &all, params, inputs.iter().map(|p| runlog::file_info(p)).collect(), reference.map(runlog::file_info).unwrap_or(json!(null)));
+}
+
+fn write(path: &str, text: &str) -> String {
+    if let Err(e) = std::fs::write(path, text) {
+        fail("LO-E020", &format!("{path}: {e}"));
+    }
+    path.to_string()
+}
+
+fn sample_name(prefix: &str) -> String {
+    std::path::Path::new(prefix).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+}
+
 fn run_y(args: &[String]) {
     let pos = positional(args);
     if pos.len() < 4 {
-        eprintln!("usage: {USAGE}");
-        std::process::exit(1);
+        fail("LO-E001", &format!("usage:\n  {USAGE}"));
     }
+    let (input, tree_json, positions, prefix) = (pos[0].as_str(), pos[1].as_str(), pos[2].as_str(), pos[3].as_str());
     let reference = opt(args, "--ref");
-    let t0 = std::time::Instant::now();
-    let tree = y::YTree::load(pos[1], pos[2]).unwrap_or_else(|e| {
-        eprintln!("error: {e}");
-        std::process::exit(1)
-    });
-    match y::run(pos[0], reference.as_deref(), &tree, &filters(args), &Default::default(), threads(args)) {
-        Ok(r) => {
-            let prefix = pos[3];
-            let name = std::path::Path::new(prefix).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let _ = std::fs::write(format!("{prefix}.y.json"), serde_json::to_string_pretty(&r).unwrap());
-            let (hg, sc) = r.best.as_ref().map(|b| (b.haplogroup.clone(), b.score)).unwrap_or(("NA".into(), 0.0));
-            let tsv = format!("sample\thaplogroup\tscore\tmarkers_covered\tderived\tancestral\tconflicts_on_path\n{name}\t{hg}\t{sc:.4}\t{}\t{}\t{}\t{}\n", r.markers_covered, r.markers_derived, r.markers_ancestral, r.path_conflicts.len());
-            let _ = std::fs::write(format!("{prefix}.y.tsv"), tsv);
-            eprintln!("{name}: Y haplogroup {hg} (score {sc:.3}), {} markers covered, {:.1} s", r.markers_covered, t0.elapsed().as_secs_f64());
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::exit(1);
-        }
-    }
+    let (f, t) = (filters(args), threads(args));
+    let par = y::YParams::default();
+    start_log(prefix, "y", args, json!({"threads": t, "min_mapq": f.min_mapq, "min_baseq": f.min_baseq, "min_reads": par.min_reads, "min_fraction": par.min_fraction}), &[input, tree_json, positions], reference.as_deref());
+    let step = runlog::begin("y_tree");
+    let tree = y::YTree::load(tree_json, positions).unwrap_or_else(|e| fail("LO-E030", &e));
+    step.end(json!({"nodes": tree.names.len(), "markers": tree.markers.len()}));
+    let r = y::run(input, reference.as_deref(), &tree, &f, &par, t).unwrap_or_else(|(c, m)| fail(c, &m));
+    let name = sample_name(prefix);
+    let (hg, sc) = r.best.as_ref().map(|b| (b.haplogroup.clone(), b.score)).unwrap_or(("NA".into(), 0.0));
+    let mut out = vec![write(&format!("{prefix}.y.json"), &serde_json::to_string_pretty(&r).unwrap())];
+    let tsv = format!(
+        "sample\thaplogroup\tscore\tmarkers_covered\tderived\tancestral\tconflicts_on_path\n{name}\t{hg}\t{sc:.4}\t{}\t{}\t{}\t{}\n",
+        r.markers_covered,
+        r.markers_derived,
+        r.markers_ancestral,
+        r.path_conflicts.len()
+    );
+    out.push(write(&format!("{prefix}.y.tsv"), &tsv));
+    eprintln!("{name}: Y haplogroup {hg} (score {sc:.3}), {} markers covered, {:.1} s", r.markers_covered, runlog::secs());
+    runlog::finish(true, out);
 }
 
 fn run_mt(args: &[String]) {
     let pos = positional(args);
     if pos.len() < 3 {
-        eprintln!("usage: {USAGE}");
-        std::process::exit(1);
+        fail("LO-E001", &format!("usage:\n  {USAGE}"));
     }
+    let (input, tree_dir, prefix) = (pos[0].as_str(), pos[1].as_str(), pos[2].as_str());
     let reference = opt(args, "--ref");
-    let filters = filters(args);
-    let o = mt::Options { input: pos[0], reference: reference.as_deref(), tree_dir: pos[1], filters, call: Default::default(), threads: threads(args) };
-    let t0 = std::time::Instant::now();
-    match mt::run(&o) {
-        Ok(r) => {
-            let prefix = pos[2];
-            let js = serde_json::to_string_pretty(&r).unwrap();
-            if let Err(e) = std::fs::write(format!("{prefix}.mt.json"), js) {
-                eprintln!("error: {prefix}.mt.json: {e}");
-                std::process::exit(1);
-            }
-            let mut tsv = String::from("sample\thaplogroup\tscore\tmean_depth\tnot_covered\tmissing\textra\n");
-            let name = std::path::Path::new(prefix).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            tsv += &format!("{}\t{}\t{:.4}\t{:.0}\t{}\t{}\t{}\n", name, r.haplogroup.best.haplogroup, r.haplogroup.best.score, r.mean_depth, r.not_covered, r.haplogroup.missing.join(" "), r.haplogroup.extra.join(" "));
-            let _ = std::fs::write(format!("{prefix}.mt.tsv"), tsv);
-            // the profile in Haplogrep's hsd format, to classify the same calls with Haplogrep 3
-            let _ = std::fs::write(format!("{prefix}.mt.hsd"), format!("{name}\t1-16569\t?\t{}\n", r.profile.join("\t")));
-            eprintln!("{}: mt haplogroup {} (score {:.3}), mean depth {:.0}, {} variants, {:.1} s", name, r.haplogroup.best.haplogroup, r.haplogroup.best.score, r.mean_depth, r.variants.len(), t0.elapsed().as_secs_f64());
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::exit(1);
-        }
-    }
+    let o = mt::Options { input, reference: reference.as_deref(), tree_dir, filters: filters(args), call: Default::default(), threads: threads(args) };
+    let c = &o.call;
+    start_log(
+        prefix,
+        "mt",
+        args,
+        json!({"threads": o.threads, "min_mapq": o.filters.min_mapq, "min_baseq": o.filters.min_baseq, "min_depth": c.min_depth, "profile_level": c.profile_level, "het_level": c.het_level, "het_min_strand": c.het_min_strand}),
+        &[input],
+        reference.as_deref(),
+    );
+    let r = mt::run(&o).unwrap_or_else(|(c, m)| fail(c, &m));
+    let name = sample_name(prefix);
+    let mut out = vec![write(&format!("{prefix}.mt.json"), &serde_json::to_string_pretty(&r).unwrap())];
+    let h = &r.haplogroup;
+    let tsv = format!(
+        "sample\thaplogroup\tscore\tmean_depth\tnot_covered\tmissing\textra\n{}\t{}\t{:.4}\t{:.0}\t{}\t{}\t{}\n",
+        name,
+        h.best.haplogroup,
+        h.best.score,
+        r.mean_depth,
+        r.not_covered,
+        h.missing.join(" "),
+        h.extra.join(" ")
+    );
+    out.push(write(&format!("{prefix}.mt.tsv"), &tsv));
+    // the profile in Haplogrep's hsd format, to classify the same calls with Haplogrep 3
+    out.push(write(&format!("{prefix}.mt.hsd"), &format!("{name}\t1-16569\t?\t{}\n", r.profile.join("\t"))));
+    eprintln!("{name}: mt haplogroup {} (score {:.3}), mean depth {:.0}, {} variants, {:.1} s", h.best.haplogroup, h.best.score, r.mean_depth, r.variants.len(), runlog::secs());
+    runlog::finish(true, out);
 }

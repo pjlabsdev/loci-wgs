@@ -12,6 +12,7 @@ name = "lociwgs"
 path = "src/lib.rs"
 
 [dependencies]
+flate2 = "1"
 noodles = { version = "0.119", features = ["bam", "cram", "sam", "bgzf", "core", "fasta", "csi"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

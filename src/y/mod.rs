@@ -7,7 +7,10 @@
 //! highest score; ties go to the deeper node. Markers of a node are its equivalent SNPs; a site
 //! listed under several names counts once.
 
+use crate::errors::Fail;
 use crate::input;
+use crate::runlog;
+use serde_json::json;
 use crate::pileup::{base_index, Filters};
 use crate::sites::SitePileup;
 use std::collections::HashMap;
@@ -141,24 +144,28 @@ pub struct YResult {
     pub runners_up: Vec<YHit>,
 }
 
-pub fn find_contig(h: &input::Header) -> Result<String, String> {
+pub fn find_contig(h: &input::Header) -> Result<String, Fail> {
     for c in &h.contigs {
         let n = c.name.to_ascii_lowercase();
         if n == "chry" || n == "y" {
             if c.len == 57_227_415 {
                 return Ok(c.name.clone());
             }
-            return Err(format!("{} has length {} (GRCh38 chrY: 57227415); only GRCh38 is supported", c.name, c.len));
+            return Err(("LO-E019", format!("{} has length {} (GRCh38 chrY: 57227415); only GRCh38 is supported", c.name, c.len)));
         }
     }
-    Err("no chrY contig in the header".into())
+    Err(("LO-E019", "no chrY contig in the header".into()))
 }
 
-pub fn run(input: &str, reference: Option<&str>, tree: &YTree, filters: &Filters, par: &YParams, threads: usize) -> Result<YResult, String> {
-    let h = input::header(input, reference).map_err(|e| format!("{input}: {e}"))?;
+pub fn run(input: &str, reference: Option<&str>, tree: &YTree, filters: &Filters, par: &YParams, threads: usize) -> Result<YResult, Fail> {
+    let h = input::header(input, reference).map_err(|e| input::fail_code(input, reference, e))?;
     let contig = find_contig(&h)?;
     let mut sp = SitePileup::new(tree.markers.iter().map(|m| m.pos).collect());
-    input::for_each_read(input, reference, &contig, threads, |r| sp.add(&r, filters)).map_err(|e| format!("{input}: {e}"))?;
+    let step = runlog::begin("y_reads");
+    let seen = input::for_each_read(input, reference, &contig, threads, |r| sp.add(&r, filters)).map_err(|e| input::fail_code(input, reference, e))?;
+    let rc = &sp.reads;
+    step.end(json!({"records": seen, "reads_in": rc.seen, "used": rc.used, "dropped_secondary_or_supplementary": rc.secondary_or_supplementary, "dropped_duplicate": rc.duplicate, "dropped_qc_fail": rc.qc_fail, "dropped_low_mapq": rc.low_mapq, "sites": sp.pos.len()}));
+    let step = runlog::begin("y_classify");
     let n = tree.names.len();
     let mut d = vec![0u32; n];
     let mut a = vec![0u32; n];
@@ -209,6 +216,11 @@ pub fn run(input: &str, reference: Option<&str>, tree: &YTree, filters: &Filters
     }
     hits.sort_by(|x, y| y.score.partial_cmp(&x.score).unwrap_or(std::cmp::Ordering::Equal).then(y.depth.cmp(&x.depth)).then(x.haplogroup.cmp(&y.haplogroup)));
     let best = hits.first().cloned();
+    match &best {
+        Some(b) => runlog::decision("y_classify", "haplogroup", &b.haplogroup, "highest score; ties go to the deeper node", json!({"score": b.score, "derived_on_path": b.derived_on_path, "ancestral_on_path": b.ancestral_on_path, "derived_all": b.derived_all, "second": hits.get(1).map(|h| &h.haplogroup), "second_score": hits.get(1).map(|h| h.score)})),
+        None => runlog::decision("y_classify", "haplogroup", "none", "no derived Y marker (sample without Y chromosome or too few reads)", json!({"markers_covered": cov})),
+    }
+    step.end(json!({"markers": tree.markers.len(), "covered": cov, "derived": nd, "ancestral": na, "unclear": nu}));
     let mut path_markers = Vec::new();
     let mut path_conflicts = Vec::new();
     if let Some(b) = &best {

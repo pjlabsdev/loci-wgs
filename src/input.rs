@@ -250,3 +250,18 @@ pub fn fasta_seq(path: &str, name: &str) -> std::io::Result<Vec<u8>> {
     let rec = rd.query(&region)?;
     Ok(rec.sequence().as_ref().iter().map(|b| b.to_ascii_uppercase()).collect())
 }
+
+/// error code for a failed read of the input: missing file, missing reference, damaged file
+pub fn fail_code(path: &str, reference: Option<&str>, e: std::io::Error) -> crate::errors::Fail {
+    if !std::path::Path::new(path).exists() {
+        return ("LO-E010", format!("{path}: not found"));
+    }
+    if let Some(r) = reference {
+        if !std::path::Path::new(r).exists() {
+            return ("LO-E010", format!("{r}: not found"));
+        }
+    } else if is_cram(path) {
+        return ("LO-E017", format!("{path}: {e}"));
+    }
+    ("LO-E013", format!("{path}: {e}"))
+}

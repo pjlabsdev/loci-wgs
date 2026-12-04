@@ -133,6 +133,8 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
     let la = &refwin[l.start - FLANK - wstart..l.start - wstart];
     let ra = &refwin[l.end - wstart..l.end + FLANK - wstart];
     let units: Vec<&Vec<u8>> = l.repeats().map(|s| &s.seq).collect();
+    // the trimming check of flanking reads cuts whole units of the longest unit
+    let umax = units.iter().map(|u| u.len()).max().unwrap_or(1);
     for seq in reads {
         ev.read_len = ev.read_len.max(seq.len());
         let lp = find(seq, la, FLANK_MISMATCHES).map(|p| p + FLANK);
@@ -171,10 +173,11 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
                     if let Some(p) = align::from_left(&l.segments, tail) {
                         if p.cost as usize <= 1 + tail.len() / 8 {
                             if let Some(o) = p.open {
+                                let (o, b) = if stable_parse() { stable(&p, o, |t| align::from_left(&l.segments, &tail[..tail.len() - t]), umax, tail.len(), false) } else { (o, p.copies[o]) };
                                 for k in 0..o {
                                     ev.exact[k].push(p.copies[k]);
                                 }
-                                ev.bounds[o].push(p.copies[o]);
+                                ev.bounds[o].push(b);
                             }
                         }
                     }
@@ -186,10 +189,11 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
                     if let Some(p) = align::from_right(&l.segments, head) {
                         if p.cost as usize <= 1 + head.len() / 8 {
                             if let Some(o) = p.open {
+                                let (o, b) = if stable_parse() { stable(&p, o, |t| align::from_right(&l.segments, &head[t..]), umax, head.len(), true) } else { (o, p.copies[o]) };
                                 for k in o + 1..nrep {
                                     ev.exact[k].push(p.copies[k]);
                                 }
-                                ev.bounds[o].push(p.copies[o]);
+                                ev.bounds[o].push(b);
                             }
                         }
                     }
@@ -295,6 +299,37 @@ fn genotype(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32
         lod,
         ci: None,
     }
+}
+
+/// LOCI_STR_STABLE=0 takes the copies of the repeats a flanking read has passed as exact without
+/// the trimming check, as before it
+fn stable_parse() -> bool {
+    std::env::var("LOCI_STR_STABLE").map(|v| v != "0").unwrap_or(true)
+}
+
+/// A flanking read that ends in repeat `o` passed the repeats before it, and their copies count
+/// as exact, unless the end of the read decides where one repeat stops: an interruption in a
+/// repeat (CNBP: CAGG x7, CAGA, CAGG, CAGA, CAGG, CAGCC, CAGG x8) parses as the next repeat when
+/// the read ends inside it. The read is trimmed by one and two units of the open repeat; the
+/// repeats whose copies stay the same are passed, the first that changes is the open one, with
+/// the copies the whole read shows as its lower bound. The same holds for a read that ends at
+/// the end of a unit: it parses as having passed that repeat into an empty next one. `back`: the read comes from the right flank.
+fn stable(p: &align::Parse, o: usize, parse: impl Fn(usize) -> Option<align::Parse>, unit: usize, len: usize, back: bool) -> (usize, u32) {
+    let mut open = o;
+    let mut bound = p.copies[o];
+    for t in [unit, 2 * unit] {
+        if t + 2 * unit > len {
+            break;
+        }
+        let Some(q) = parse(t) else { continue };
+        // the passed repeats, nearest to the flank first
+        let passed: Vec<usize> = if back { (open + 1..p.copies.len()).rev().collect() } else { (0..open).collect() };
+        if let Some(&k) = passed.iter().find(|&&k| q.copies[k] != p.copies[k] || q.open == Some(k)) {
+            open = k;
+            bound = p.copies[k];
+        }
+    }
+    (open, bound)
 }
 
 /// LOCI_STR_SEX=0 infers the sex from the reads holding a flank, as before
@@ -582,6 +617,21 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_ending_in_an_interruption_is_open() {
+        // 1000G NA19780 CNBP: CAGG x7, CAGA, CAGG, CAGA, CAGG, CAGCC, CAGG x6, CAGA x8, CA x21.
+        // A read ending in the interruption parses as CAGG done and the next repeats empty; the
+        // trimmed read shows that the CAGG count is open (before: exact 9, 14, 7)
+        let seg = |s: &str| catalog::Segment { seq: s.as_bytes().to_vec(), repeat: true, at_least_one: false, id: String::new(), ref_start: 0, ref_end: 0, rare: false };
+        let segs = vec![seg("CAGG"), seg("CAGA"), seg("CA")];
+        let want = [(format!("{}CAGACAGGCAGA", "CAGG".repeat(7)), (0, 9)), (format!("{}CAGACAGGCAGACAGGCAGCCCAGGCAGGCAGA", "CAGG".repeat(7)), (0, 14)), (format!("{}CAGACAGA", "CAGG".repeat(7)), (1, 2)), (format!("{}{}", "CAGG".repeat(12), "CAGA".repeat(6)), (1, 6))];
+        for (tail, w) in want {
+            let p = align::from_left(&segs, tail.as_bytes()).unwrap();
+            assert_eq!(p.open, Some(2), "{tail}");
+            assert_eq!(stable(&p, 2, |t| align::from_left(&segs, &tail.as_bytes()[..tail.len() - t]), 4, tail.len(), false), w, "{tail}");
+        }
+    }
 
     #[test]
     fn long_allele_from_flanking_reads() {

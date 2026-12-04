@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loci-wgs Ablauf</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* PJ Labs: IBM Plex Mono 400/500, Gold als einziger Akzent, hell und dunkel.
+   Das Schema steht als Daten (Boxen, Pfeile von Box zu Box) im Element #schema-data; das Skript
+   zeichnet es, und tests/ablauf.rs prüft dieselben Daten: jeder Pfeil beginnt und endet an einer
+   Boxkante, kein Pfeil schneidet eine andere Box, jede Box außer den Eingängen hat einen Pfeil
+   hinein, jeder Text passt in seine Box, jede Zahl stimmt mit validation/results überein. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e0e0e);--ink:light-dark(#141414,#ececec);--mut:light-dark(#5f5f5f,#a3a3a3);--line:light-dark(#d6d6d6,#333);--box:light-dark(#f6f6f4,#171717);--acc:light-dark(#a88600,#d7af00);--accbg:light-dark(#fbf4d9,#2a2408)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "IBM Plex Mono",ui-monospace,Menlo,monospace;font-weight:400}
+b,strong,h1,h2,h3,th{font-weight:500}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px);max-width:1320px;margin:0 auto}
+h1{font-size:clamp(26px,3.4vw,40px);line-height:1.1;margin:0 0 10px}
+h2{font-size:21px;line-height:1.25;margin:44px 0 12px}
+p{max-width:84ch;margin:0 0 12px}
+.lead{color:var(--mut)}
+.wide{overflow-x:auto;border:1px solid var(--line);border-radius:6px}
+.wide svg{min-width:900px;display:block;width:100%;height:auto}
+figcaption{color:var(--mut);font-size:13px;margin-top:10px;max-width:96ch}
+table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{color:var(--mut)}td.n{text-align:right;white-space:nowrap}
+code{font-family:inherit;background:var(--box);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.note{border-left:3px solid var(--acc);background:var(--accbg);padding:10px 14px;margin:18px 0;max-width:96ch}
+nav{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin-top:18px}nav a{color:var(--acc);text-decoration:none}
+svg text{font-family:"IBM Plex Mono",ui-monospace,monospace;fill:currentColor}
+</style>
+</head>
+<body>
+<div class="band">
+<h1>loci-wgs: von den Reads zu Haplogruppen, Repeat-Längen und Pharmakogen-Diplotypen</h1>
+<p class="lead">Was das Programm im Einzelnen tut. Vier Teile lesen dieselbe BAM- oder CRAM-Datei, jeder nur seine Regionen: mtDNA-Haplogruppe (<code>loci-wgs mt</code>), Y-Haplogruppe (<code>y</code>), Repeat-Expansionen (<code>repeats</code>) und Pharmakogene (<code>pgx</code>). Einmal einzurichten sind nur die Bäume und Allel-Definitionen, die eigene Nutzungsbedingungen haben (<a href="daten.md">Daten</a>); der Repeat-Katalog ist eingebaut. Alles läuft in einem einzigen Rust-Programm, ohne weitere Werkzeuge.</p>
+<nav><a href="#schema">Gesamtschema</a><a href="#daten">Daten</a><a href="#lauf">Lauf je Teil</a><a href="#mt">mtDNA</a><a href="#y">Y</a><a href="#repeats">Repeats</a><a href="#pgx">Pharmakogene</a><a href="#ausgabe">Ausgabe</a><a href="#stand">Stand</a></nav>
+
+<figure id="schema">
+<div class="wide"><svg id="svg" viewBox="0 0 1260 810" role="img" aria-label="Ablaufschema von loci-wgs: BAM oder CRAM, Lesen der Region, vier Teile mit ihren Daten, Schreiben der Ergebnisdateien und der Ergebnisseite, Laufprotokoll"></svg></div>
+<figcaption>Abbildung 1. Links die Eingabe, in der Mitte die vier Teile, jeder mit seinen einmal geladenen Daten darüber (gestrichelt: Ausgabedateien), rechts die Ausgaben. Gold: die Rechenkerne. Jeder Teil ist ein eigener Aufruf mit eigenem Protokoll; die Ergebnisseite PREFIX.html entsteht nach jedem Teil neu aus allen Ergebnisdateien mit demselben PREFIX. Vor dem Lesen prüft das Programm Pfade, Index und Ausgabeordner; ein Fehler endet sofort mit seinem Fehlercode (LO-E…).</figcaption>
+</figure>
+
+<script type="application/json" id="schema-data">
+{
+ "lanes": [
+  {
+   "y": 22,
+   "label": "JE PROBE UND TEIL: LAUF",
+   "label_en": "PER SAMPLE AND PART: RUN"
+  },
+  {
+   "y": 700,
+   "label": "PROTOKOLL",
+   "label_en": "RUN LOG"
+  }
+ ],
+ "boxes": [
+  {
+   "id": "bam",
+   "x": 20,
+   "y": 108,
+   "w": 150,
+   "h": 140,
+   "kind": "in",
+   "title": "BAM / CRAM",
+   "lines": [
+    "mit Index;",
+    "CRAM und Repeats,",
+    "Pharmakogene:",
+    "+ Referenz-FASTA"
+   ],
+   "title_en": "BAM / CRAM",
+   "lines_en": [
+    "with index;",
+    "CRAM, repeats and",
+    "pharmacogenes:",
+    "+ reference FASTA"
+   ]
+  },
+  {
+   "id": "rd",
+   "x": 200,
+   "y": 108,
+   "w": 180,
+   "h": 560,
+   "kind": "step",
+   "title": "Lesen",
+   "lines": [
+    "je Teil nur die",
+    "Region über den",
+    "Index; Sekundär-,",
+    "Supplementär-,",
+    "Duplikat- und",
+    "QC-Fehler-Reads",
+    "fallen weg; die",
+    "Thread-Zahl ändert",
+    "nichts am Ergebnis"
+   ],
+   "title_en": "Read",
+   "lines_en": [
+    "per part only the",
+    "region through the",
+    "index; secondary,",
+    "supplementary,",
+    "duplicate and",
+    "QC-failed reads",
+    "are dropped; the",
+    "thread count does",
+    "not change results"
+   ]
+  },
+  {
+   "id": "d_mt",
+   "x": 420,
+   "y": 44,
+   "w": 300,
+   "h": 44,
+   "kind": "in",
+   "title": "PhyloTree 17.2 (rCRS)",
+   "lines": [],
+   "title_en": "PhyloTree 17.2 (rCRS)",
+   "lines_en": []
+  },
+  {
+   "id": "mt",
+   "x": 420,
+   "y": 104,
+   "w": 300,
+   "h": 86,
+   "kind": "core",
+   "title": "mtDNA-Haplogruppe",
+   "lines": [
+    "Pileup chrM; 7 schwierige Regionen",
+    "als Read-Sequenz; Kulczynski-Score",
+    "je Knoten des Baums"
+   ],
+   "title_en": "mtDNA haplogroup",
+   "lines_en": [
+    "pileup chrM; 7 hard regions read",
+    "as sequences; Kulczynski score",
+    "per node of the tree"
+   ]
+  },
+  {
+   "id": "o_mt",
+   "x": 940,
+   "y": 104,
+   "w": 300,
+   "h": 86,
+   "kind": "out",
+   "title": "PREFIX.mt.json, .mt.tsv, .mt.hsd",
+   "lines": [],
+   "title_en": "PREFIX.mt.json, .mt.tsv, .mt.hsd",
+   "lines_en": []
+  },
+  {
+   "id": "d_y",
+   "x": 420,
+   "y": 204,
+   "w": 300,
+   "h": 44,
+   "kind": "in",
+   "title": "YFull-Baum und Marker (Yleaf)",
+   "lines": [],
+   "title_en": "YFull tree and markers (Yleaf)",
+   "lines_en": []
+  },
+  {
+   "id": "y",
+   "x": 420,
+   "y": 264,
+   "w": 300,
+   "h": 86,
+   "kind": "core",
+   "title": "Y-Haplogruppe",
+   "lines": [
+    "Marker abgeleitet ab 90 % der Reads;",
+    "Score aus Pfad-Stütze und Konflikten;",
+    "Gleichstand: tieferer Knoten"
+   ],
+   "title_en": "Y haplogroup",
+   "lines_en": [
+    "marker derived from 90 % of reads;",
+    "score from path support, conflicts;",
+    "tie: the deeper node"
+   ]
+  },
+  {
+   "id": "o_y",
+   "x": 940,
+   "y": 264,
+   "w": 300,
+   "h": 86,
+   "kind": "out",
+   "title": "PREFIX.y.json, .y.tsv",
+   "lines": [],
+   "title_en": "PREFIX.y.json, .y.tsv",
+   "lines_en": []
+  },
+  {
+   "id": "d_rep",
+   "x": 420,
+   "y": 364,
+   "w": 300,
+   "h": 44,
+   "kind": "in",
+   "title": "Repeat-Katalog (eingebaut)",
+   "lines": [],
+   "title_en": "Repeat catalog (built in)",
+   "lines_en": []
+  },
+  {
+   "id": "rep",
+   "x": 420,
+   "y": 424,
+   "w": 300,
+   "h": 86,
+   "kind": "core",
+   "title": "Repeat-Längen",
+   "lines": [
+    "Flanken 20 Basen; Kopien per Graph-",
+    "Alignment; Genotyp aus Lesepositionen;",
+    "95-%-Intervall je Allel"
+   ],
+   "title_en": "Repeat lengths",
+   "lines_en": [
+    "flanks 20 bases; copies by graph",
+    "alignment; genotype from read starts;",
+    "95 % interval per allele"
+   ]
+  },
+  {
+   "id": "o_rep",
+   "x": 940,
+   "y": 424,
+   "w": 300,
+   "h": 86,
+   "kind": "out",
+   "title": "PREFIX.repeats.json, .repeats.tsv",
+   "lines": [],
+   "title_en": "PREFIX.repeats.json, .repeats.tsv",
+   "lines_en": []
+  },
+  {
+   "id": "d_pgx",
+   "x": 420,
+   "y": 524,
+   "w": 300,
+   "h": 44,
+   "kind": "in",
+   "title": "PharmCAT-Definitionen",
+   "lines": [],
+   "title_en": "PharmCAT definitions",
+   "lines_en": []
+  },
+  {
+   "id": "pgx",
+   "x": 420,
+   "y": 584,
+   "w": 300,
+   "h": 86,
+   "kind": "core",
+   "title": "Pharmakogene",
+   "lines": [
+    "Read je Allel nach Editierabstand;",
+    "Read-Paare phasieren; Diplotyp mit",
+    "LOD und gleichwertigen Diplotypen"
+   ],
+   "title_en": "Pharmacogenes",
+   "lines_en": [
+    "read per allele by edit distance;",
+    "read pairs phase; diplotype with",
+    "LOD and equal diplotypes"
+   ]
+  },
+  {
+   "id": "o_pgx",
+   "x": 940,
+   "y": 584,
+   "w": 300,
+   "h": 86,
+   "kind": "out",
+   "title": "PREFIX.pgx.json, .pgx.tsv",
+   "lines": [],
+   "title_en": "PREFIX.pgx.json, .pgx.tsv",
+   "lines_en": []
+  },
+  {
+   "id": "wr",
+   "x": 760,
+   "y": 108,
+   "w": 140,
+   "h": 560,
+   "kind": "step",
+   "title": "Schreiben",
+   "lines": [
+    "je Teil JSON",
+    "und TSV; die",
+    "Seite aus allen",
+    "Teilen mit",
+    "demselben",
+    "PREFIX"
+   ],
+   "title_en": "Write",
+   "lines_en": [
+    "per part JSON",
+    "and TSV; the",
+    "page from all",
+    "parts with",
+    "the same",
+    "PREFIX"
+   ]
+  },
+  {
+   "id": "html",
+   "x": 940,
+   "y": 204,
+   "w": 300,
+   "h": 44,
+   "kind": "out",
+   "title": "PREFIX.html (DE/EN)",
+   "lines": [],
+   "title_en": "PREFIX.html (DE/EN)",
+   "lines_en": []
+  },
+  {
+   "id": "log",
+   "x": 200,
+   "y": 724,
+   "w": 1040,
+   "h": 60,
+   "kind": "out",
+   "title": "PREFIX.TEIL.log.jsonl und .log.txt",
+   "lines": [
+    "Kopf, jeder Schritt mit Zählungen, jede Entscheidung mit Grund und Wert, Fehlercodes (LO-E…)"
+   ],
+   "title_en": "PREFIX.PART.log.jsonl and .log.txt",
+   "lines_en": [
+    "header, every step with counts, every decision with reason and value, error codes (LO-E…)"
+   ]
+  }
+ ],
+ "arrows": [
+  {
+   "from": "bam",
+   "to": "rd",
+   "route": "h"
+  },
+  {
+   "from": "d_mt",
+   "to": "mt",
+   "route": "v"
+  },
+  {
+   "from": "rd",
+   "to": "mt",
+   "route": "h"
+  },
+  {
+   "from": "mt",
+   "to": "wr",
+   "route": "h"
+  },
+  {
+   "from": "wr",
+   "to": "o_mt",
+   "route": "h"
+  },
+  {
+   "from": "d_y",
+   "to": "y",
+   "route": "v"
+  },
+  {
+   "from": "rd",
+   "to": "y",
+   "route": "h"
+  },
+  {
+   "from": "y",
+   "to": "wr",
+   "route": "h"
+  },
+  {
+   "from": "wr",
+   "to": "o_y",
+   "route": "h"
+  },
+  {
+   "from": "d_rep",
+   "to": "rep",
+   "route": "v"
+  },
+  {
+   "from": "rd",
+   "to": "rep",
+   "route": "h"
+  },
+  {
+   "from": "rep",
+   "to": "wr",
+   "route": "h"
+  },
+  {
+   "from": "wr",
+   "to": "o_rep",
+   "route": "h"
+  },
+  {
+   "from": "d_pgx",
+   "to": "pgx",
+   "route": "v"
+  },
+  {
+   "from": "rd",
+   "to": "pgx",
+   "route": "h"
+  },
+  {
+   "from": "pgx",
+   "to": "wr",
+   "route": "h"
+  },
+  {
+   "from": "wr",
+   "to": "o_pgx",
+   "route": "h"
+  },
+  {
+   "from": "wr",
+   "to": "html",
+   "route": "h"
+  },
+  {
+   "from": "rd",
+   "to": "log",
+   "route": "v"
+  },
+  {
+   "from": "wr",
+   "to": "log",
+   "route": "v"
+  }
+ ]
+}
+</script>
+<script>
+// zeichnet #schema-data; dieselben Regeln wie tests/ablauf.rs (route h: waagrecht in der Mitte der
+// gemeinsamen Höhe, route v: senkrecht in der Mitte der gemeinsamen Breite)
+(function(){
+const d=JSON.parse(document.getElementById('schema-data').textContent),s=document.getElementById('svg'),N='http://www.w3.org/2000/svg';
+const el=(t,a,p)=>{const e=document.createElementNS(N,t);for(const k in a)e.setAttribute(k,a[k]);(p||s).appendChild(e);return e};
+const defs=el('defs',{});const m=el('marker',{id:'ar',viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:7,markerHeight:7,orient:'auto'},defs);el('path',{d:'M0 0L10 5L0 10z',fill:'currentColor'},m);
+for(const l of d.lanes){const t=el('text',{x:20,y:l.y,'font-size':13,'font-weight':500,style:'fill:var(--acc)'});t.textContent=l.label;el('line',{x1:20,y1:l.y+8,x2:1240,y2:l.y+8,stroke:'currentColor','stroke-opacity':.25})}
+const B={};for(const b of d.boxes){B[b.id]=b;const gold=b.kind==='data'||b.kind==='core';
+el('rect',{x:b.x,y:b.y,width:b.w,height:b.h,rx:5,fill:'none',stroke:gold?'var(--acc)':'currentColor','stroke-width':gold?2:1.2,'stroke-dasharray':b.kind==='out'?'4 3':''}).style.stroke=gold?'var(--acc)':'';
+const t=el('text',{x:b.x+10,y:b.y+22,'font-size':13,'font-weight':500});t.textContent=b.title;
+b.lines.forEach((ln,i)=>{const u=el('text',{x:b.x+10,y:b.y+40+i*17,'font-size':11.5,opacity:.75});u.textContent=ln})}
+for(const a of d.arrows){const A=B[a.from],C=B[a.to];let x1,y1,x2,y2;
+if(a.route==='h'){const y=(Math.max(A.y,C.y)+Math.min(A.y+A.h,C.y+C.h))/2;y1=y2=y;if(C.x>=A.x+A.w){x1=A.x+A.w;x2=C.x}else{x1=A.x;x2=C.x+C.w}}
+else{const x=(Math.max(A.x,C.x)+Math.min(A.x+A.w,C.x+C.w))/2;x1=x2=x;if(C.y>=A.y+A.h){y1=A.y+A.h;y2=C.y}else{y1=A.y;y2=C.y+C.h}}
+el('line',{x1,y1,x2,y2,stroke:'currentColor','stroke-width':1.2,'marker-end':'url(#ar)'})}
+})();
+</script>
+
+<h2 id="daten">Daten, einmal einzurichten</h2>
+<table>
+<tr><th>Teil</th><th>Daten</th></tr>
+<tr><td>mtDNA</td><td>PhyloTree 17.2 auf der rCRS in der Form von Haplogrep 3 (<code>tree.xml</code>, <code>weights.txt</code>, <code>rules.csv</code>): Knoten, Polymorphismen mit phylogenetischem Gewicht, Schreibregeln.</td></tr>
+<tr><td>Y</td><td>YFull-Baum (<code>tree.json</code>) und GRCh38-Markerliste (<code>new_positions.txt</code>), wie Yleaf sie verteilt.</td></tr>
+<tr><td>Repeats</td><td>Eingebaut: der GRCh38-Katalog von ExpansionHunter mit 31 Loci (HTT, FMR1, C9ORF72, ATXN1-10, DMPK, ...); ein anderer Katalog im selben Format mit <code>--catalog</code>.</td></tr>
+<tr><td>Pharmakogene</td><td>Allel-Definitionen von PharmCAT (<code>GENE_translation.json</code>, aus CPIC und PharmVar), je Gen eine Datei.</td></tr>
+</table>
+
+<h2 id="lauf">Lauf je Teil</h2>
+<table>
+<tr><th>Schritt im Protokoll</th><th>Was geschieht</th></tr>
+<tr><td><code>mt_reads</code>, <code>y_reads</code>, <code>repeats_reads</code>, <code>pgx_reads</code></td><td>Über den Index nur die Region des Teils: chrM, chrY, je Repeat 1000 Basen um den Locus, je Gen der Bereich der definierten Stellen. Sekundär-, Supplementär-, Duplikat- und QC-Fehler-Reads fallen weg und werden mit Grund gezählt. CRAM-Container werden auf mehreren Threads entpackt; die Reads kommen in Dateireihenfolge an.</td></tr>
+<tr><td><code>y_tree</code></td><td>YFull-Baum und Markerliste laden.</td></tr>
+<tr><td><code>mt_call</code>, <code>repeats_call</code>, <code>pgx_call</code></td><td>Varianten, Repeat-Kopien oder Allele je Read; siehe unten.</td></tr>
+<tr><td><code>mt_classify</code>, <code>y_classify</code></td><td>Marker-Zustände (Y) und Haplogruppe aus dem Baum.</td></tr>
+</table>
+
+<h2 id="mt">mtDNA-Haplogruppe</h2>
+<p>Pileup über chrM mit Basenqualität und Mapping-Qualität mindestens 20. Eine Variante ab 50 % der Reads geht ins Profil, zwischen 3 % und 97 % mit mindestens 3 Reads je Strang ist sie eine Heteroplasmie. Indels werden ans 3'-Ende ihrer Wiederholung geschoben (Schreibweise von PhyloTree). In sieben schwierigen Regionen liefert jedes überspannende Read seine Sequenz, die mit den Namen des Baums benannt wird (<code>LOCI_MT_WINDOWS</code>). Für jeden Knoten zählt der Kulczynski-Score aus den gewichteten Polymorphismen seines Pfads, wie bei Haplogrep 2 und 3.</p>
+
+<h2 id="y">Y-Haplogruppe</h2>
+<p>An jedem Marker werden Reads mit abgeleiteter und ursprünglicher Base gezählt: abgeleitet ab 90 % (mindestens 2 Reads), ursprünglich bis 10 %, dazwischen unklar. Je Knoten: Score = (Stütze / (Stütze + Gegen) + Stütze / alle abgeleiteten) / 2; bei Gleichstand gewinnt der tiefere Knoten.</p>
+
+<h2 id="repeats">Repeat-Längen</h2>
+<p>Reads werden über je 20 Referenzbasen links und rechts des Repeats verortet (höchstens 2 Fehlpaarungen). Der Abschnitt zwischen den Flanken wird gegen die Struktur des Locus als zyklischen Graphen der Einheiten ausgerichtet; so zählt ein Read mit beiden Flanken die Kopien genau, ein Read mit einer Flanke gibt eine Untergrenze, ein Read nur aus der Einheit liegt in einem Repeat, das länger als ein Read ist. Der Genotyp fragt für jedes Read, wie wahrscheinlich es an seiner Stelle beginnt: Ein Allel nahe der Readlänge lässt wenige überspannende und viele flankierende Reads zu (<code>LOCI_STR_POS</code>). Je Allel ein 95-%-Intervall. Das Geschlecht kommt aus den Reads der chrX-Loci (<code>LOCI_STR_SEX</code>) oder aus <code>--sex</code>.</p>
+
+<h2 id="pgx">Pharmakogene</h2>
+<p>Jedes Read über einer definierten Stelle wird mit jedem VCF-Allel verglichen, das zwischen je 12 Referenzbasen eingesetzt ist; das Allel mit dem kleinsten Editierabstand bekommt das Read. So werden SNVs, Indels und die TA-Wiederholung von UGT1A1 gleich gelesen. Allele mit Wahlstellen (IUPAC, „oder“) werden in feste Haplotypen aufgelöst. Die beiden Reads eines Paars stammen vom selben Chromosom und phasieren nahe Varianten (<code>LOCI_PGX_PHASE</code>). Der beste Diplotyp kommt mit LOD und der Liste gleichwertiger Diplotypen. DPYD, CACNA1S, CFTR und RYR1 werden wie bei CPIC als Varianten-Kombination berichtet. Kopienzahl-Allele (CYP2D6, Gen-Deletionen) fehlen noch.</p>
+
+<h2 id="ausgabe">Ausgabe</h2>
+<table>
+<tr><th>Datei</th><th>Inhalt</th></tr>
+<tr><td><code>PREFIX.mt.json</code>, <code>.mt.tsv</code>, <code>.mt.hsd</code></td><td>Varianten, Profil, Haplogruppe mit Pfad (Schema genome.loci-wgs.mt.v1); das Profil im hsd-Format von Haplogrep</td></tr>
+<tr><td><code>PREFIX.y.json</code>, <code>.y.tsv</code></td><td>Marker-Zustände, Haplogruppe, Pfad und Konflikte (genome.loci-wgs.y.v1)</td></tr>
+<tr><td><code>PREFIX.repeats.json</code>, <code>.repeats.tsv</code></td><td>je Repeat Genotyp, Beleg, Reads je Kopienzahl, LOD und 95-%-Intervall (genome.loci-wgs.repeats.v1)</td></tr>
+<tr><td><code>PREFIX.pgx.json</code>, <code>.pgx.tsv</code></td><td>je Gen Diplotyp, LOD, gleichwertige Diplotypen, Reads je Allel und Stelle (genome.loci-wgs.pgx.v1)</td></tr>
+<tr><td><code>PREFIX.html</code></td><td>Ergebnisseite aller Teile mit den Reitern Ergebnis und Details und Grafiken; Deutsch/Englisch und Reiter umschaltbar auch ohne JavaScript; druckbar mit Seitenzahlen</td></tr>
+<tr><td><code>PREFIX.TEIL.log.jsonl</code>, <code>.log.txt</code></td><td>Laufprotokoll genome.log.v1 je Teil</td></tr>
+</table>
+
+<h2 id="stand">Stand der Validierung</h2>
+<p>1000 Genomes 30x, Wahrheit aus den Familien, nicht aus einem Tool. mtDNA: Mutter und Kind haben dieselbe Haplogruppe in <span data-v="2026-12/mt.tsv:all:same_haplogroup">100</span> von <span data-v="2026-12/mt.tsv:all:mother_child_pairs">100</span> Paaren. Y: Vater und Sohn gleich in <span data-v="2026-12/y.tsv:all:same_haplogroup">49</span> von <span data-v="2026-12/y.tsv:all:father_son_pairs">49</span> Paaren; passend zum tiefsten SNP von Poznik et al. 2016 in <span data-v="2026-12/y.tsv:all:consistent">111</span> Männern, falsch in <span data-v="2026-12/y.tsv:all:wrong">1</span>. Repeats (Mendel, 200 Trios): genau passend <span data-v="2026-12/repeats.tsv:check|loci-wgs|exact:consistent_pct_ci95">90.4 % (89.5-91.3)</span> im Prüfsatz, <span data-v="2026-12/repeats.tsv:dev|loci-wgs|exact:consistent_pct_ci95">90.2 % (89.2-91.1)</span> im Entwicklungssatz. Pharmakogene (Mendel, 200 Trios, 17 Gene): <span data-v="2026-12/pgx.tsv:all:consistent_pct_ci95">97.8 % (97.2-98.2)</span>, mit gleichwertigen Diplotypen <span data-v="2026-12/pgx.tsv:all:with_equal_pct_ci95">99.6 % (99.3-99.7)</span>. Der Vergleich mit Haplogrep 3, Yleaf, ExpansionHunter und Aldy steht noch aus.</p>
+<div class="note">Alle Zahlen dieser Seite stammen aus <code>validation/results</code>, geschrieben von <code>loci-wgs-validate</code>; ein Test vergleicht sie.</div>
+</div>
+</body>
+</html>

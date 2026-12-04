@@ -14,6 +14,7 @@ In Entwicklung, noch kein Release.
 - **Wiederholungs-Expansionen** (`loci-wgs repeats`, 31 Loci des ExpansionHunter-Katalogs): Mendel-Prüfung an 200 Trios, exakt passend in 90,4 % (Prüfsatz), innerhalb einer Kopie 94,3 %. Am schwächsten sind Loci mit Allelen über der Readlänge (CNBP, RFC1).
 - **Pharmakogene** (`loci-wgs pgx`, 17 Gene aus den PharmCAT-Definitionen): Diplotypen der 200 Trios Mendel-passend in 97,8 %, mit gleichwertigen Diplotypen (Phase offen) 99,6 %. CYP2D6 und Kopienzahl-Allele fehlen noch.
 - Der Vergleich mit Haplogrep 3, Yleaf, ExpansionHunter und Aldy auf denselben Daten steht noch aus.
+- [So arbeitet das Programm, Schritt für Schritt](docs/ablauf.html) (im Browser öffnen)
 - Ergebnis als JSON, TSV und Ergebnisseite `PREFIX.html`; Protokoll `genome.log.v1`, Fehlercodes, MCP-Server: [Handbuch](docs/README.md).
 
 ## Plan

@@ -49,7 +49,7 @@ Schema `genome.loci-wgs.repeats.v1`: catalog, sex (and where it came from), and 
 
 - `genotype`: copies of the unit per allele (one allele on chrY and on chrX in men)
 - `evidence`: `spanning` (every allele seen whole in reads), `flanking` (an allele longer than the spanning reads, from reads that hold one flank) or `in_repeat` (with reads inside the repeat)
-- `support`: spanning reads per allele; `reads`: spanning, flanking and inside reads used
+- `support`: spanning reads per allele; `reads`: spanning, flanking and inside reads used, and `foreign`: flanking reads of another sequence than every spanning read (only when there are any)
 - `spanning_copies` and `flanking_copies`: copies per read (flanking reads give lower bounds)
 - `lod`: log10 likelihood of the genotype over the next best
 - `ci`: per allele the copies within 95 % (0.83 log10 units) of the best, the other allele kept; wide for alleles seen only in flanking reads (not written with `LOCI_STR_POS=0`)

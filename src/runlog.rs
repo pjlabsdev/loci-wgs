@@ -189,6 +189,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_SHORT", "1 (0: a flanking read too short for the trimming check keeps the copies of the repeats it passed)"),
     ("LOCI_STR_CI_ALL", "1 (0: the 95 % interval of a repeat allele only over the lengths allowed for the call)"),
     ("LOCI_STR_STUTTER", "1 (0: the same stutter for every repeat instead of the rates measured per repeat)"),
+    ("LOCI_STR_FOREIGN", "1 (0: flanking reads count alike whatever their sequence; 1: at a single repeat, flanking reads that fit no spanning read come from an allele no read spans)"),
     ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_STR_POS", "unset (0: repeat genotypes from the spanning reads first, without the read-position model)"),
 ];

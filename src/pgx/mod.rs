@@ -168,7 +168,6 @@ fn phase_by_pairs() -> bool {
 }
 
 /// one gene: reads per allele at each position, then the diplotype
-
 fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> GeneCall {
     // candidate sequences per position: the VCF allele between the reference flanks
     let mut obs = vec![];

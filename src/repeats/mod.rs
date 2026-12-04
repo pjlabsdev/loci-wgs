@@ -497,6 +497,11 @@ fn trim_short() -> bool {
     std::env::var("LOCI_STR_SHORT").map(|v| v != "0").unwrap_or(true)
 }
 
+/// LOCI_STR_SPAN_LIMIT=0: lengths are searched up to 3 past the longest read evidence, as before
+fn span_limit() -> bool {
+    std::env::var("LOCI_STR_SPAN_LIMIT").map(|v| v != "0").unwrap_or(true)
+}
+
 /// LOCI_STR_FEW_SPAN=0: a homozygous call keeps the 0.83 threshold however few reads span it
 fn few_span() -> bool {
     std::env::var("LOCI_STR_FEW_SPAN").map(|v| v != "0").unwrap_or(true)
@@ -591,6 +596,15 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
     if irr > 0 {
         lmax = lmax.max(((r + 2 * irr as usize * u * 4) / u) as u32).min(3000 / u as u32);
     }
+    // the call keeps these lengths; the interval also looks further: an allele no read spans
+    // may be longer than the longest flanking read shows, up to the length no read can span
+    // (1000G HG02784 ATXN3: 14 spanning reads of 11, flanking reads up to 27, the daughter's
+    // up to 33; the search stopped at 30). Calls from the longer search were no better (1000G
+    // 200 trios, exact 95.0 -> 94.9 %)
+    let lcall = lmax;
+    if span_limit() {
+        lmax = lmax.max(((r.saturating_sub(2 * PARTIAL)) / u) as u32 + 2).min(3000 / u as u32);
+    }
     let pos: Vec<Positions> = (0..=lmax).map(|l| positions(l, u, r)).collect();
     // chance of one read of each kind and value under one allele, as positions
     let rates = stutter_rates(id);
@@ -608,9 +622,9 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
     let need = 2.max((exact.len() as f64 * 0.1).ceil() as u32);
     // one that is too long for many may have fewer: allowed while that count is not below 1 %
     // under the expected number (1000G TBP: 1 spanning read of 34 GCA where 3 are expected)
-    let mut allowed: Vec<u32> = (0..=lmax).filter(|&l| { let n = sp.get(&l).copied().unwrap_or(0); n >= need || poisson_cdf(n, dens * pos[l as usize].spanning) >= 0.01 }).collect();
+    let mut allowed: Vec<u32> = (0..=lcall).filter(|&l| { let n = sp.get(&l).copied().unwrap_or(0); n >= need || poisson_cdf(n, dens * pos[l as usize].spanning) >= 0.01 }).collect();
     if allowed.is_empty() {
-        allowed = (0..=lmax).collect();
+        allowed = (0..=lcall).collect();
     }
     let ll = |g: &[u32]| -> f64 {
         let tot: f64 = g.iter().map(|&l| total(l)).sum();
@@ -868,6 +882,17 @@ mod tests {
         assert_eq!(v.genotype, vec![30, 30]);
         let ci = v.ci.unwrap();
         assert!(ci.iter().any(|c| c[0] <= 29), "{ci:?}");
+    }
+
+    #[test]
+    fn interval_of_an_unspanned_allele_reaches_past_the_flanking_reads() {
+        // 1000G HG02784 ATXN3: 14 spanning reads of 11, flanking reads up to 27; the daughter
+        // shows at least 33 copies of this allele
+        let exact = vec![11; 14];
+        let bounds = [2, 2, 6, 10, 11, 14, 16, 17, 17, 17, 20, 21, 21, 27];
+        let v = genotype_pos("ATXN3", b"GCT", 11, &exact, &bounds, &[], 0, 2, 150, 0, 14.0 / 93.0);
+        let ci = v.ci.unwrap();
+        assert!(ci[1][1] >= 33, "{ci:?} {:?}", v.genotype);
     }
 
     #[test]

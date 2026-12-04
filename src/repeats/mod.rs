@@ -297,6 +297,11 @@ fn genotype(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32
     }
 }
 
+/// LOCI_STR_SEX=0 infers the sex from the reads holding a flank, as before
+fn sex_from_all_reads() -> bool {
+    std::env::var("LOCI_STR_SEX").map(|v| v != "0").unwrap_or(true)
+}
+
 /// LOCI_STR_POS=0 switches the read-position model off (genotypes from spanning reads first, as
 /// before it)
 pub fn pos_model() -> bool {
@@ -520,15 +525,24 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
     let (sex, sex_from) = match o.sex {
         Some(s) => (s.to_string(), "given".to_string()),
         None => {
+            // all reads of the locus windows; the reads holding a flank depend on the repeat
+            // lengths (1000G, 299 samples: 57 wrong with flank reads, 2 with all reads)
+            let all = sex_from_all_reads();
             let med = |x: bool| {
-                let mut v: Vec<f64> = loci.iter().zip(&evs).filter(|(l, _)| (l.contig.trim_start_matches("chr") == "X") == x).map(|(_, e)| e.flank_reads as f64).collect();
+                let mut v: Vec<f64> = loci.iter().zip(&evs).zip(&per).filter(|((l, _), _)| (l.contig.trim_start_matches("chr") == "X") == x).map(|((_, e), r)| if all { r.len() as f64 } else { e.flank_reads as f64 }).collect();
                 v.sort_by(f64::total_cmp);
                 if v.is_empty() { 0.0 } else { v[v.len() / 2] }
             };
             let (x, a) = (med(true), med(false));
             let ratio = if a > 0.0 { x / a } else { 1.0 };
-            let s = if ratio < 0.75 { "male" } else { "female" };
-            runlog::decision("repeats_call", "sex", s, "depth of the chrX loci against the autosomal loci (male below 0.75)", json!({"x_median_flank_reads": x, "autosomal_median_flank_reads": a, "ratio": ratio}));
+            // between one copy (0.5) and two (1.0) on a log scale: 0.7
+            let cut = if all { 0.7 } else { 0.75 };
+            let s = if ratio < cut { "male" } else { "female" };
+            if all {
+                runlog::decision("repeats_call", "sex", s, "reads of the chrX loci against the autosomal loci (male below 0.7)", json!({"x_median_reads": x, "autosomal_median_reads": a, "ratio": ratio}));
+            } else {
+                runlog::decision("repeats_call", "sex", s, "depth of the chrX loci against the autosomal loci (male below 0.75)", json!({"x_median_flank_reads": x, "autosomal_median_flank_reads": a, "ratio": ratio}));
+            }
             (s.to_string(), format!("chrX depth ratio {ratio:.2}"))
         }
     };

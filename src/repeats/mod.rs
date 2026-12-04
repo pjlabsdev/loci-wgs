@@ -228,49 +228,50 @@ fn stutter(c: u32, a: u32) -> f64 {
     (1.0 - NOISE) * s + NOISE / 50.0
 }
 
-/// share of spanning reads one copy and two copies off the allele, per repeat of the built-in
-/// catalog: measured on the development set (1000G, 100 trios, 299 samples; spanning reads of
-/// calls with alleles at least 5 copies apart). TCF4 shows 10.5 % one copy off, most loci under
-/// 1 %; a fixed 8 % made intervals too narrow at TCF4 and too wide elsewhere
-const STUTTER: &[(&str, f64, f64)] = &[
-    ("AFF2", 0.008, 0.002),
-    ("AR", 0.05, 0.0),
-    ("ATN1", 0.002, 0.001),
-    ("ATXN1", 0.01, 0.003),
-    ("ATXN10", 0.011, 0.001),
-    ("ATXN2", 0.002, 0.0),
-    ("ATXN3", 0.004, 0.001),
-    ("ATXN7", 0.021, 0.001),
-    ("ATXN7_GCC", 0.008, 0.002),
-    ("ATXN8OS", 0.009, 0.005),
-    ("ATXN8OS_CTA", 0.009, 0.003),
-    ("C9ORF72", 0.001, 0.001),
-    ("CACNA1A", 0.001, 0.0),
-    ("CBL", 0.002, 0.0),
-    ("CNBP", 0.006, 0.002),
-    ("CNBP_CA", 0.017, 0.009),
-    ("CNBP_CAGA", 0.08, 0.014),
-    ("CSTB", 0.001, 0.0),
-    ("DIP2B", 0.001, 0.0),
-    ("DMPK", 0.001, 0.0),
-    ("FMR1", 0.006, 0.001),
-    ("FXN", 0.021, 0.003),
-    ("FXN_A", 0.018, 0.004),
-    ("GIPC1", 0.003, 0.0),
-    ("GLS", 0.003, 0.0),
-    ("HTT", 0.01, 0.001),
-    ("HTT_CCG", 0.005, 0.0),
-    ("JPH3", 0.002, 0.0),
-    ("NIPA1", 0.001, 0.0),
-    ("NOP56", 0.002, 0.001),
-    ("NOP56_CGCCTG", 0.001, 0.0),
-    ("NOTCH2NL", 0.003, 0.0),
-    ("PABPN1", 0.026, 0.0),
-    ("PHOX2B", 0.0, 0.0),
-    ("PPP2R2B", 0.002, 0.0),
-    ("RFC1", 0.006, 0.004),
-    ("TBP", 0.01, 0.005),
-    ("TCF4", 0.105, 0.04),
+/// share of spanning reads two and one copies shorter and one and two copies longer than the
+/// allele, per repeat of the built-in catalog: measured on the development set (1000G, 100 trios,
+/// 299 samples; spanning reads of calls with alleles at least 5 copies apart). Stutter is mostly
+/// one copy shorter (TCF4 9.7 % shorter, 1.2 % longer; AR 4.6 % and 0.5 %), most loci under 1 %;
+/// a fixed 4 % on each side made intervals too narrow at TCF4 and too wide elsewhere
+const STUTTER: &[(&str, f64, f64, f64, f64)] = &[
+    ("AFF2", 0.0011, 0.0051, 0.0017, 0.0000),
+    ("AR", 0.0000, 0.0455, 0.0044, 0.0000),
+    ("ATN1", 0.0004, 0.0012, 0.0004, 0.0004),
+    ("ATXN1", 0.0009, 0.0026, 0.0043, 0.0009),
+    ("ATXN10", 0.0008, 0.0031, 0.0016, 0.0000),
+    ("ATXN2", 0.0000, 0.0014, 0.0006, 0.0003),
+    ("ATXN3", 0.0006, 0.0019, 0.0006, 0.0003),
+    ("ATXN7", 0.0003, 0.0107, 0.0084, 0.0006),
+    ("ATXN7_GCC", 0.0013, 0.0013, 0.0063, 0.0006),
+    ("ATXN8OS", 0.0019, 0.0050, 0.0043, 0.0027),
+    ("ATXN8OS_CTA", 0.0010, 0.0020, 0.0045, 0.0005),
+    ("C9ORF72", 0.0007, 0.0005, 0.0009, 0.0007),
+    ("CACNA1A", 0.0004, 0.0000, 0.0007, 0.0000),
+    ("CBL", 0.0004, 0.0009, 0.0007, 0.0000),
+    ("CNBP", 0.0006, 0.0030, 0.0030, 0.0012),
+    ("CNBP_CA", 0.0020, 0.0094, 0.0064, 0.0064),
+    ("CNBP_CAGA", 0.0035, 0.0269, 0.0556, 0.0104),
+    ("CSTB", 0.0002, 0.0008, 0.0002, 0.0000),
+    ("DIP2B", 0.0001, 0.0006, 0.0006, 0.0002),
+    ("DMPK", 0.0000, 0.0007, 0.0003, 0.0000),
+    ("FMR1", 0.0000, 0.0024, 0.0008, 0.0000),
+    ("FXN", 0.0026, 0.0178, 0.0030, 0.0000),
+    ("FXN_A", 0.0015, 0.0053, 0.0091, 0.0023),
+    ("GIPC1", 0.0000, 0.0018, 0.0008, 0.0000),
+    ("GLS", 0.0005, 0.0021, 0.0005, 0.0000),
+    ("HTT", 0.0009, 0.0065, 0.0032, 0.0005),
+    ("HTT_CCG", 0.0003, 0.0022, 0.0025, 0.0000),
+    ("JPH3", 0.0000, 0.0009, 0.0009, 0.0000),
+    ("NIPA1", 0.0000, 0.0004, 0.0004, 0.0002),
+    ("NOP56", 0.0007, 0.0000, 0.0018, 0.0000),
+    ("NOP56_CGCCTG", 0.0000, 0.0010, 0.0001, 0.0001),
+    ("NOTCH2NL", 0.0000, 0.0018, 0.0007, 0.0000),
+    ("PABPN1", 0.0000, 0.0259, 0.0000, 0.0000),
+    ("PHOX2B", 0.0000, 0.0000, 0.0000, 0.0000),
+    ("PPP2R2B", 0.0000, 0.0012, 0.0009, 0.0000),
+    ("RFC1", 0.0019, 0.0019, 0.0019, 0.0000),
+    ("TBP", 0.0013, 0.0026, 0.0000, 0.0000),
+    ("TCF4", 0.0379, 0.0952, 0.0119, 0.0020),
 ];
 
 /// LOCI_STR_STUTTER=0 uses the same stutter for every repeat, as before
@@ -278,22 +279,27 @@ fn stutter_per_locus() -> bool {
     std::env::var("LOCI_STR_STUTTER").map(|v| v != "0").unwrap_or(true)
 }
 
-/// one and two copies off, both sides together, for a repeat (floors 1 % and 0.3 %: rare
-/// stutter is still possible); None: the shared model
-fn stutter_rates(id: &str) -> Option<(f64, f64)> {
+/// two shorter, one shorter, one longer, two longer for a repeat, with floors (rare stutter is
+/// still possible: 0.5 % one shorter, 0.2 % one longer, 0.1 % two off); None: the shared model
+fn stutter_rates(id: &str) -> Option<[f64; 4]> {
     if !stutter_per_locus() {
         return None;
     }
-    STUTTER.iter().find(|s| s.0 == id).map(|s| (s.1.max(0.01), s.2.max(0.003)))
+    STUTTER.iter().find(|s| s.0 == id).map(|s| [s.1.max(0.001), s.2.max(0.005), s.3.max(0.002), s.4.max(0.001)])
 }
 
-/// stutter with measured rates: half of each share on either side, further off falling by 5x
-fn stutter_with(c: u32, a: u32, r: (f64, f64)) -> f64 {
-    let d = c.abs_diff(a);
-    let s = match d {
-        0 => 1.0 - r.0 - r.1,
-        1 => r.0 / 2.0,
-        _ => r.1 / 2.0 * 0.2f64.powi(d as i32 - 2),
+/// stutter with measured rates; further off falls by 5x per copy from the two-copy share
+fn stutter_with(c: u32, a: u32, r: [f64; 4]) -> f64 {
+    let s = if c == a {
+        1.0 - r.iter().sum::<f64>()
+    } else if c + 1 == a {
+        r[1]
+    } else if c == a + 1 {
+        r[2]
+    } else if c < a {
+        r[0] * 0.2f64.powi((a - c) as i32 - 2)
+    } else {
+        r[3] * 0.2f64.powi((c - a) as i32 - 2)
     };
     (1.0 - NOISE) * s + NOISE / 50.0
 }

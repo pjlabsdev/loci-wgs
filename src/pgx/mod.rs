@@ -158,14 +158,23 @@ fn contig_name(h: &input::Header, c: &str) -> Option<String> {
     [format!("chr{bare}"), bare.to_string(), c.to_string()].into_iter().find(|n| h.contigs.iter().any(|x| &x.name == n))
 }
 
+/// a kept read: reference start, alignment, bases, name
+type Kept = (usize, Vec<(Kind, usize)>, Vec<u8>, Vec<u8>);
+
+/// LOCI_PGX_PHASE=0 scores diplotypes from the reads per position alone, without the read pairs
+/// that tie positions on one chromosome
+fn phase_by_pairs() -> bool {
+    std::env::var("LOCI_PGX_PHASE").map(|v| v != "0").unwrap_or(true)
+}
+
 /// one gene: reads per allele at each position, then the diplotype
-/// a kept read: reference start, alignment, bases
-type Kept = (usize, Vec<(Kind, usize)>, Vec<u8>);
 
 fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> GeneCall {
     // candidate sequences per position: the VCF allele between the reference flanks
     let mut obs = vec![];
-    for v in &g.variants {
+    // per read pair the allele it shows at each position
+    let mut frag: std::collections::BTreeMap<&[u8], Vec<(usize, usize)>> = std::collections::BTreeMap::new();
+    for (vi, v) in g.variants.iter().enumerate() {
         let p0 = v.pos - 1;
         let rl = v.alleles[0].len();
         let (s, e) = (p0.saturating_sub(FLANK), p0 + rl + FLANK);
@@ -174,7 +183,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
             let left = &refwin[s - wstart..p0 - wstart];
             let right = &refwin[p0 + rl - wstart..e - wstart];
             let cands: Vec<Vec<u8>> = v.alleles.iter().map(|a| [left, a.as_bytes(), right].concat()).collect();
-            for (pos, cig, seq) in reads {
+            for (pos, cig, seq, qn) in reads {
                 if *pos > s {
                     continue;
                 }
@@ -183,7 +192,9 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
                     let m = *d.iter().min().unwrap();
                     // a read counts for one allele only when it fits that one best
                     if d.iter().filter(|&&x| x == m).count() == 1 && m <= 2 + seg.len() / 20 {
-                        counts[d.iter().position(|&x| x == m).unwrap()] += 1;
+                        let k = d.iter().position(|&x| x == m).unwrap();
+                        counts[k] += 1;
+                        frag.entry(qn.as_slice()).or_default().push((vi, k));
                     }
                 }
             }
@@ -197,10 +208,41 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
         let (a, b) = (&g.alleles[i], &g.alleles[j]);
         gls.iter().enumerate().map(|(v, gl)| a.allows[v].iter().flat_map(|&x| b.allows[v].iter().map(move |&y| gl[x][y])).fold(f64::NEG_INFINITY, f64::max)).sum()
     };
+    let combination = COMBINATION.contains(&g.name.as_str());
     let mut all: Vec<(f64, usize, usize)> = vec![];
-    for i in 0..na {
-        for j in i..na {
-            all.push((score(i, j), i, j));
+    if combination {
+        // reported per variant below
+    } else if phase_by_pairs() {
+        // the two reads of a pair come from one chromosome: positions they both show are phased
+        // (1000G trios: NAT2 341C and 803G 462 bases apart)
+        let frags: Vec<Vec<(usize, usize)>> = frag
+            .into_values()
+            .filter_map(|mut f| {
+                f.sort_unstable();
+                f.dedup();
+                // mates that overlap and disagree at a position say nothing about it
+                let bad: Vec<usize> = f.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| w[0].0).collect();
+                f.retain(|x| !bad.contains(&x.0));
+                (!f.is_empty()).then_some(f)
+            })
+            .collect();
+        // chance of each read pair under each named allele
+        let p = |a: &defs::Named, v: usize, k: usize| {
+            let n = g.variants[v].alleles.len();
+            a.allows[v].iter().map(|&x| if x == k { 1.0 - READ_ERROR } else { READ_ERROR / (n - 1).max(1) as f64 }).fold(0.0, f64::max)
+        };
+        let prob: Vec<Vec<f64>> = g.alleles.iter().map(|a| frags.iter().map(|f| f.iter().map(|&(v, k)| p(a, v, k)).product()).collect()).collect();
+        for i in 0..na {
+            for j in i..na {
+                let ll: f64 = prob[i].iter().zip(&prob[j]).map(|(x, y)| (0.5 * x + 0.5 * y).log10()).sum();
+                all.push((ll, i, j));
+            }
+        }
+    } else {
+        for i in 0..na {
+            for j in i..na {
+                all.push((score(i, j), i, j));
+            }
         }
     }
     // best first; among equals the more specific pair (more defined positions), then by name
@@ -222,7 +264,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
         flat.sort_by(|x, y| y.0.total_cmp(&x.0));
         let (top, a, b) = flat[0];
         let q = flat.get(1).map(|x| top - x.0).unwrap_or(0.0);
-        if na > 0 {
+        if na > 0 && !combination {
             let (x, y) = (&g.alleles[bi], &g.alleles[bj]);
             let vi = variants.len();
             let fit = x.allows[vi].iter().flat_map(|&p| y.allows[vi].iter().map(move |&r| gl[p][r])).fold(f64::NEG_INFINITY, f64::max);
@@ -235,7 +277,6 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize) -> Ge
         }
         variants.push(VariantObs { position: v.pos, rsid: v.rsid.clone(), hgvs: v.hgvs.clone(), alleles: v.alleles.clone(), reads: c.clone(), genotype: [a, b], quality: q });
     }
-    let combination = COMBINATION.contains(&g.name.as_str());
     let (mut diplotype, mut lod, mut equal, mut alternatives) = (if na > 0 { name(bi, bj) } else { [String::new(), String::new()] }, next, equal, alternatives);
     if combination {
         let (mut hom, mut het) = (vec![], vec![]);
@@ -316,7 +357,7 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
         let span: usize = r.cigar.iter().filter(|(k, _)| matches!(k, Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch | Kind::Deletion)).map(|x| x.1).sum();
         for (i, rg) in regions.iter().enumerate() {
             if r.rid == rids[i] && r.pos < rg.end && r.pos + span.max(1) > rg.start {
-                per[i].push((r.pos, r.cigar.clone(), r.seq.to_ascii_uppercase()));
+                per[i].push((r.pos, r.cigar.clone(), r.seq.to_ascii_uppercase(), r.name.clone()));
             }
         }
     })

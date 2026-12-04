@@ -184,6 +184,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_NO_UPDATE", "unset (1: no check for a newer release at the start)"),
     ("LOCI_MT_WINDOWS", "unset (0: the hard mtDNA regions are read from the pileup alone, not as read sequences)"),
     ("LOCI_STR_SEX", "unset (0: sex for the chrX repeats from the reads holding a flank instead of all reads)"),
+    ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_STR_POS", "unset (0: repeat genotypes from the spanning reads first, without the read-position model)"),
 ];
 

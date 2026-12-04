@@ -17,6 +17,8 @@ pub struct Read {
     pub cigar: Vec<(Kind, usize)>,
     pub seq: Vec<u8>,
     pub qual: Vec<u8>,
+    /// read name (mates share it)
+    pub name: Vec<u8>,
 }
 
 pub const FLAG_UNMAPPED: u16 = 0x4;
@@ -105,7 +107,8 @@ fn convert<R: noodles::sam::alignment::Record>(r: &R, sel: &Sel, header: &noodle
     }
     let seq: Vec<u8> = r.sequence().iter().collect();
     let qual: Vec<u8> = r.quality_scores().iter().collect::<std::io::Result<Vec<u8>>>()?;
-    Ok(Some(Read { rid, flags, mapq, pos: start.get() - 1, cigar, seq, qual }))
+    let name = r.name().map(|n| n.to_vec()).unwrap_or_default();
+    Ok(Some(Read { rid, flags, mapq, pos: start.get() - 1, cigar, seq, qual, name }))
 }
 
 /// call `f` for every mapped read of contig `name`; returns the number of records looked at.

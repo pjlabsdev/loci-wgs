@@ -1,0 +1,10 @@
+{
+  "title": "loci-wgs",
+  "description": "Besondere Genorte aus WGS: Wiederholungs-Expansionen, mtDNA- und Y-Haplogruppen, Pharmakogene.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "upload_type": "software",
+  "creators": [
+    {"name": "Jungwirth, Peter", "affiliation": "PJ Labs", "orcid": "0009-0001-3351-1179"}
+  ]
+}

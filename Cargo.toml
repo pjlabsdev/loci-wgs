@@ -1,0 +1,10 @@
+[package]
+name = "loci-wgs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Besondere Genorte aus WGS: Wiederholungs-Expansionen, mtDNA- und Y-Haplogruppen, Pharmakogene."
+repository = "https://github.com/pjlabsdev/loci-wgs"
+authors = ["Peter Jungwirth <info@pjlabs.dev>"]
+
+[dependencies]

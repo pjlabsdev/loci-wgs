@@ -246,6 +246,58 @@ pub fn from_right(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
 
 /// a read made of one repeat unit only (any start in the unit): edit cost against it
 pub fn in_repeat(unit: &[u8], seq: &[u8]) -> u32 {
+    if unit.is_empty() || !irr_dp() {
+        return in_repeat_graph(unit, seq);
+    }
+    // the same alignment with costs only on the u states of the unit cycle: the general graph
+    // run carries copy counts for every cell and was half of a repeats run (callgrind, 1000G
+    // HG00189: 9.2 of 17.6 G instructions, reads near a locus with neither flank)
+    let u = unit.len();
+    let next = |s: usize| if s + 1 < u { s + 1 } else { 0 };
+    let mut cur = vec![0u32; u];
+    let mut nx = vec![INF; u];
+    for p in 0..=seq.len() {
+        // deletions inside the column, as many passes as the graph run makes
+        for _ in 0..4 {
+            let mut changed = false;
+            for s in 0..u {
+                if cur[s] >= INF {
+                    continue;
+                }
+                let (t, c) = (next(s), cur[s] + 1);
+                if c < cur[t] {
+                    cur[t] = c;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if p == seq.len() {
+            break;
+        }
+        nx.iter_mut().for_each(|x| *x = INF);
+        for s in 0..u {
+            if cur[s] >= INF {
+                continue;
+            }
+            nx[s] = nx[s].min(cur[s] + 1);
+            let m = if fits(unit[s], seq[p]) { 0 } else { 1 };
+            let t = next(s);
+            nx[t] = nx[t].min(cur[s] + m);
+        }
+        std::mem::swap(&mut cur, &mut nx);
+    }
+    cur.into_iter().min().unwrap_or(INF)
+}
+
+/// LOCI_STR_IRR_DP=0: reads inside a repeat are aligned with the general graph run, as before
+fn irr_dp() -> bool {
+    std::env::var("LOCI_STR_IRR_DP").map(|v| v != "0").unwrap_or(true)
+}
+
+fn in_repeat_graph(unit: &[u8], seq: &[u8]) -> u32 {
     let s = vec![(unit.to_vec(), true, false)];
     let g = Graph::new(&s);
     let all: Vec<usize> = (0..unit.len()).collect();
@@ -286,6 +338,36 @@ mod tests {
         let s = vec![seg("CAGG", true), seg("CAGA", true), seg("CA", true)];
         let x = format!("CAGGCAGTCAGACAGA{}", "CA".repeat(20));
         assert_eq!(from_right(&s, x.as_bytes()).unwrap().copies[1], 2);
+    }
+
+    #[test]
+    fn in_repeat_matches_the_graph_run() {
+        // pseudo-random reads with and without the unit, every unit of the catalog kinds
+        let mut x: u64 = 12345;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for unit in ["CAG", "GGGGCC", "AAGGG", "CA", "A", "GCN", "AARRG", "CAGG"] {
+            for _ in 0..300 {
+                let n = 20 + (rnd() % 140) as usize;
+                let pure = rnd() % 2 == 0;
+                let seq: Vec<u8> = (0..n)
+                    .map(|i| {
+                        let r = rnd();
+                        if pure && r % 10 != 0 {
+                            let b = unit.as_bytes()[i % unit.len()];
+                            if b"ACGT".contains(&b) { b } else { b"ACGT"[(r >> 8) as usize % 4] }
+                        } else {
+                            b"ACGT"[(r >> 8) as usize % 4]
+                        }
+                    })
+                    .collect();
+                assert_eq!(in_repeat(unit.as_bytes(), &seq), in_repeat_graph(unit.as_bytes(), &seq), "{unit} {}", String::from_utf8_lossy(&seq));
+            }
+        }
     }
 
     #[test]

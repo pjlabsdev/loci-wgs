@@ -355,10 +355,13 @@ fn fig_y_path(y: &Value, de: bool) -> String {
     s
 }
 
+/// a figure row: label, reference copies, alleles (copies, interval), genotype text
+type RepeatRow = (String, f64, Vec<(f64, f64, f64)>, String);
+
 /// repeats: per repeat the alleles (with their 95 % interval) and the reference length
 fn fig_repeats(r: &Value, de: bool) -> String {
     let t = |d: &'static str, e: &'static str| if de { d } else { e };
-    let mut rows: Vec<(String, f64, Vec<(f64, f64, f64)>, String)> = vec![];
+    let mut rows: Vec<RepeatRow> = vec![];
     for l in list(&r["loci"]) {
         for v in list(&l["variants"]) {
             let g: Vec<f64> = list(&v["genotype"]).iter().map(num).collect();

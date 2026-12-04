@@ -55,3 +55,14 @@ Schema `genome.loci-wgs.repeats.v1`: catalog, sex (and where it came from), and 
 - `ci`: per allele the copies within 95 % (0.83 log10 units) of the best, the other allele kept; wide for alleles seen only in flanking reads (not written with `LOCI_STR_POS=0`)
 
 The TSV holds one line per repeat: sample, locus, variant, unit, reference copies, genotype, evidence and the three read counts.
+
+## Pharmacogenes: PREFIX.pgx.json and PREFIX.pgx.tsv
+
+Schema `genome.loci-wgs.pgx.v1`: the allele definitions used and per gene:
+
+- `diplotype`: the two star alleles; for genes reported as combinations (`combination`: DPYD, CACNA1S, CFTR, RYR1) the first lists the variants on both chromosomes and the second also those on one
+- `lod`: log10 likelihood over the next diplotype that differs; `equal`: diplotypes that explain the reads as well (phase unknown); `alternatives`: the next five with their distance
+- `unexplained`: positions whose reads the diplotype does not explain (a variant no named allele has); `low_coverage`: positions with fewer than 5 reads
+- `variants`: per defined position the VCF alleles, the reads per allele, the genotype and its quality
+
+The TSV holds one line per gene: sample, gene, diplotype, LOD, equal diplotypes, unexplained positions and the number of low-coverage positions.

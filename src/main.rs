@@ -180,6 +180,7 @@ fn run_pgx(args: &[String]) {
         tsv.push_str(&format!("{name}\t{}\t{}\t{:.1}\t{}\t{}\t{}\n", g.gene, g.diplotype.join("/"), g.lod, g.equal.iter().map(|d| d.join("/")).collect::<Vec<_>>().join(","), g.unexplained.join(","), g.low_coverage.len()));
     }
     out.push(write(&format!("{prefix}.pgx.tsv"), &tsv));
+    page(prefix, &mut out);
     eprintln!("{name}: {} pharmacogenes, {:.1} s", r.genes.len(), runlog::secs());
     runlog::finish(true, out);
 }

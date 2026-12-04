@@ -405,6 +405,54 @@ fn fig_repeats(r: &Value, de: bool) -> String {
     s
 }
 
+/// pharmacogenes: per gene its defined positions and the alleles of the sample that differ
+fn fig_pgx(p: &Value, de: bool) -> String {
+    let t = |d: &'static str, e: &'static str| if de { d } else { e };
+    let genes = list(&p["genes"]);
+    let (w, l, pw) = (860.0, 90.0, 420.0);
+    let rh = 18.0;
+    let top = 10.0;
+    let bottom = top + rh * genes.len() as f64;
+    let h = bottom + 46.0;
+    let mut s = format!("<svg viewBox=\"0 0 {w} {h:.0}\" width=\"{w}\" role=\"img\" aria-label=\"{}\">", t("Pharmakogene: Stellen und abweichende Allele", "Pharmacogenes: positions and alleles that differ"));
+    for (i, g) in genes.iter().enumerate() {
+        let yy = top + rh * i as f64 + rh / 2.0;
+        let vs = list(&g["variants"]);
+        let pos: Vec<f64> = vs.iter().map(|v| num(&v["position"])).collect();
+        let (lo, hi) = (pos.iter().copied().fold(f64::INFINITY, f64::min), pos.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        let x = |p: f64| if hi > lo { l + (p - lo) / (hi - lo) * pw } else { l + pw / 2.0 };
+        s.push_str(&format!("<text class=\"gt\" x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>", l - 10.0, yy + 4.0, esc(&val(&g["gene"]))));
+        s.push_str(&format!("<line class=\"axl\" x1=\"{l}\" y1=\"{yy:.1}\" x2=\"{:.1}\" y2=\"{yy:.1}\"/>", l + pw));
+        for v in &vs {
+            s.push_str(&format!("<line class=\"dep\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>", x(num(&v["position"])), yy - 3.0, x(num(&v["position"])), yy + 3.0));
+        }
+        for v in &vs {
+            let gt: Vec<u64> = list(&v["genotype"]).iter().filter_map(|a| a.as_u64()).collect();
+            let alt = gt.iter().filter(|&&a| a != 0).count();
+            if alt == 0 {
+                continue;
+            }
+            let lab = if val(&v["rsid"]).is_empty() { val(&v["hgvs"]) } else { val(&v["rsid"]) };
+            s.push_str(&format!("<circle class=\"{}\" cx=\"{:.1}\" cy=\"{yy:.1}\" r=\"4.5\"><title>{} {}: {}</title></circle>", if alt == 2 { "vh" } else { "vm" }, x(num(&v["position"])), esc(&val(&g["gene"])), esc(&lab), list(&v["reads"]).iter().map(val).collect::<Vec<_>>().join("/")));
+        }
+        let dv: Vec<String> = list(&g["diplotype"]).iter().map(val).collect();
+        // single-variant genes name both alleles after the rsID: name it once
+        let dip = match (dv.first().and_then(|a| a.split_once(' ')), dv.get(1).and_then(|b| b.split_once(' '))) {
+            (Some((r1, a)), Some((r2, b))) if r1 == r2 && r1.starts_with("rs") => format!("{r1}: {a} / {b}"),
+            _ => dv.join(" / "),
+        };
+        let short: String = if dip.chars().count() > 40 { dip.chars().take(39).collect::<String>() + "…" } else { dip.clone() };
+        s.push_str(&format!("<text class=\"vl\" x=\"{:.1}\" y=\"{:.1}\"><title>{}</title>{}</text>", l + pw + 14.0, yy + 4.0, esc(&dip), esc(&short)));
+    }
+    s.push_str(&format!("<line class=\"axl\" x1=\"{l}\" y1=\"{bottom:.1}\" x2=\"{:.1}\" y2=\"{bottom:.1}\"/>", l + pw));
+    for f in [0.0, 25.0, 50.0, 75.0, 100.0] {
+        let xx = l + f / 100.0 * pw;
+        s.push_str(&format!("<line class=\"axl\" x1=\"{xx:.1}\" y1=\"{bottom:.1}\" x2=\"{xx:.1}\" y2=\"{:.1}\"/><text class=\"ax\" x=\"{xx:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{f:.0} %</text>", bottom + 4.0, bottom + 17.0));
+    }
+    s.push_str(&format!("<text class=\"axt\" x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{}</text></svg>", l + pw / 2.0, h - 4.0, t("LAGE IM GEN (ANTEIL VON DER ERSTEN BIS ZUR LETZTEN DEFINIERTEN STELLE)", "POSITION IN THE GENE (SHARE FROM THE FIRST TO THE LAST DEFINED POSITION)")));
+    s
+}
+
 fn grid(head: &[String], rows: &[Vec<String>]) -> String {
     let numeric = |c: &str| {
         let c = c.trim();
@@ -441,6 +489,8 @@ pub struct Data {
     pub y_log: Vec<Value>,
     pub rep: Option<Value>,
     pub rep_log: Vec<Value>,
+    pub pgx: Option<Value>,
+    pub pgx_log: Vec<Value>,
 }
 
 fn header_of(log: &[Value]) -> Option<&Value> {
@@ -465,7 +515,7 @@ fn one(d: &Data, de: bool) -> String {
     let mut in_tip: Vec<String> = vec![];
     let mut version = String::from("-");
     let mut commit = String::from("unknown");
-    for log in [&d.mt_log, &d.y_log, &d.rep_log] {
+    for log in [&d.mt_log, &d.y_log, &d.rep_log, &d.pgx_log] {
         if let Some(h) = header_of(log) {
             version = val(&h["version"]);
             commit = val(&h["commit"]);
@@ -487,6 +537,9 @@ fn one(d: &Data, de: bool) -> String {
     }
     if let Some(s) = seconds_of(&d.rep_log) {
         times.push(format!("Repeats {s:.1} s"));
+    }
+    if let Some(s) = seconds_of(&d.pgx_log) {
+        times.push(format!("PGx {s:.1} s"));
     }
     let dash = || "-".to_string();
     let cells = [
@@ -633,6 +686,22 @@ fn one(d: &Data, de: bool) -> String {
             }
         ));
     }
+    if let Some(p) = &d.pgx {
+        let n = list(&p["genes"]).len();
+        o.push_str(&format!(
+            "<h2>{}</h2>\n<div class=\"panel fig\">{}<div class=\"keys\"><span><i class=\"vh\"></i>{}</span><span><i class=\"vm\"></i>{}</span><span><i class=\"dep\"></i>{}</span></div><p class=\"note\">{}</p></div>\n",
+            t("Pharmakogene", "Pharmacogenes"),
+            fig_pgx(p, de),
+            t("zwei Kopien", "two copies"),
+            t("eine Kopie", "one copy"),
+            t("untersuchte Stelle", "position looked at"),
+            if de {
+                format!("Figure 5: Die {n} Gene mit ihren Stellen aus den Allel-Definitionen (Strich), Lage im Gen von der ersten bis zur letzten Stelle. Kreise: von der Referenz abweichende Allele dieser Probe. Rechts der Diplotyp (Sternallele); Gene mit Kombination (DPYD) nennen die Varianten. Keine Aussage zur Medikamentenwirkung. Quelle: PREFIX.pgx.json (genes, variants).")
+            } else {
+                format!("Figure 5: The {n} genes with their positions from the allele definitions (tick), placed from the first to the last position. Circles: alleles of this sample that differ from the reference. On the right the diplotype (star alleles); genes reported as combinations (DPYD) name the variants. No statement on drug response. Source: PREFIX.pgx.json (genes, variants).")
+            }
+        ));
+    }
     o.push_str("</section>\n");
     o.push_str(&details_tab(d, de));
     o.push_str(&format!(
@@ -773,6 +842,44 @@ fn details_tab(d: &Data, de: bool) -> String {
         table(&mut o, &[t("Repeat", "Repeat"), t("überspannende Reads", "spanning reads"), t("Reads mit einer Flanke (Untergrenze)", "reads with one flank (lower bound)")], reads);
         o.push_str(&format!("<p class=\"alist\"><b>{}</b>: {} ({})</p>", t("Geschlecht für chrX", "Sex for chrX"), esc(&val(&r["sex"])), esc(&val(&r["sex_from"]))));
     }
+    if let Some(p) = &d.pgx {
+        o.push_str(&format!("<h2>{}</h2>\n", t("Pharmakogene", "Pharmacogenes")));
+        let rows: Vec<Vec<String>> = list(&p["genes"])
+            .iter()
+            .map(|g| {
+                vec![
+                    esc(&val(&g["gene"])),
+                    esc(&list(&g["diplotype"]).iter().map(val).collect::<Vec<_>>().join(" / ")),
+                    format!("{:.1}", num(&g["lod"])),
+                    esc(&list(&g["equal"]).iter().map(|x| list(x).iter().map(val).collect::<Vec<_>>().join("/")).collect::<Vec<_>>().join(", ")),
+                    esc(&list(&g["unexplained"]).iter().map(val).collect::<Vec<_>>().join(", ")),
+                    list(&g["low_coverage"]).len().to_string(),
+                    esc(&val(&g["definitions"])),
+                ]
+            })
+            .collect();
+        table(&mut o, &[t("Gen", "Gene"), t("Diplotyp", "Diplotype"), "LOD", t("gleich gut erklärt", "explained as well"), t("nicht erklärt", "not explained"), t("Stellen < 5 Reads", "positions < 5 reads"), t("Definitionen", "Definitions")], rows);
+        o.push_str(&format!("<h2>{}</h2>\n", t("Pharmakogene: abweichende Stellen", "Pharmacogenes: positions that differ")));
+        let mut rows = vec![];
+        for g in list(&p["genes"]) {
+            for v in list(&g["variants"]) {
+                let gt: Vec<u64> = list(&v["genotype"]).iter().filter_map(|x| x.as_u64()).collect();
+                if gt.iter().all(|&x| x == 0) {
+                    continue;
+                }
+                let al = list(&v["alleles"]);
+                rows.push(vec![
+                    esc(&val(&g["gene"])),
+                    esc(&val(&v["rsid"])),
+                    esc(&val(&v["hgvs"])),
+                    format!("<span class=\"seq\">{}</span>", esc(&gt.iter().map(|&i| val(&al[i as usize])).collect::<Vec<_>>().join(" / "))),
+                    list(&v["reads"]).iter().map(val).collect::<Vec<_>>().join(" / "),
+                    format!("{:.1}", num(&v["quality"])),
+                ]);
+            }
+        }
+        table(&mut o, &[t("Gen", "Gene"), "rsID", "HGVS", t("Genotyp (VCF)", "Genotype (VCF)"), t("Reads je Allel", "Reads per allele"), t("Qualität", "Quality")], rows);
+    }
     o.push_str(&format!("<h2>{}</h2>\n", t("Reads", "Reads")));
     let parts: Vec<(&str, &Value)> = [("mt", d.mt.as_ref()), ("Y", d.y.as_ref())].into_iter().filter_map(|(n, v)| v.map(|v| (n, &v["reads"]))).collect();
     let keys = [
@@ -787,7 +894,7 @@ fn details_tab(d: &Data, de: bool) -> String {
     head.extend(parts.iter().map(|p| p.0));
     table(&mut o, &head, keys.iter().map(|(k, lab)| std::iter::once(lab.to_string()).chain(parts.iter().map(|p| val(&p.1[*k]))).collect()).collect());
 
-    let decisions: Vec<&Value> = d.mt_log.iter().chain(d.y_log.iter()).chain(d.rep_log.iter()).filter(|e| e["kind"] == "decision" && !e["subject"].as_str().is_some_and(|s| s.starts_with("window "))).collect();
+    let decisions: Vec<&Value> = d.mt_log.iter().chain(d.y_log.iter()).chain(d.rep_log.iter()).chain(d.pgx_log.iter()).filter(|e| e["kind"] == "decision" && !e["subject"].as_str().is_some_and(|s| s.starts_with("window "))).collect();
     if !decisions.is_empty() {
         o.push_str(&format!("<h2>{}</h2>\n<div class=\"panel prose\">", t("Entscheidungen des Programms", "Decisions of the program")));
         if de {
@@ -799,7 +906,7 @@ fn details_tab(d: &Data, de: bool) -> String {
         }
         o.push_str("</ul></div>\n");
     }
-    for (name, log) in [("mt", &d.mt_log), ("Y", &d.y_log), ("Repeats", &d.rep_log)] {
+    for (name, log) in [("mt", &d.mt_log), ("Y", &d.y_log), ("Repeats", &d.rep_log), ("PGx", &d.pgx_log)] {
         if let Some(hd) = header_of(log) {
             o.push_str(&format!("<h2>{} ({name})</h2>\n", t("Parameter des Laufs", "Parameters of the run")));
             let mut rows: Vec<Vec<String>> = vec![];
@@ -870,9 +977,11 @@ pub fn write(prefix: &str) -> Result<String, String> {
         y_log: read_log(&format!("{prefix}.y.log.jsonl")),
         rep: read_json(&format!("{prefix}.repeats.json")),
         rep_log: read_log(&format!("{prefix}.repeats.log.jsonl")),
+        pgx: read_json(&format!("{prefix}.pgx.json")),
+        pgx_log: read_log(&format!("{prefix}.pgx.log.jsonl")),
     };
-    if d.mt.is_none() && d.y.is_none() && d.rep.is_none() {
-        return Err(format!("{prefix}.mt.json, {prefix}.y.json, {prefix}.repeats.json: no result found"));
+    if d.mt.is_none() && d.y.is_none() && d.rep.is_none() && d.pgx.is_none() {
+        return Err(format!("{prefix}.mt.json, {prefix}.y.json, {prefix}.repeats.json, {prefix}.pgx.json: no result found"));
     }
     let out = format!("{prefix}.html");
     std::fs::write(&out, render(&d)).map_err(|e| format!("{out}: {e}"))?;
@@ -882,7 +991,7 @@ pub fn write(prefix: &str) -> Result<String, String> {
 /// `loci-wgs html PREFIX`: the page again, e.g. after an update of the program
 pub fn run(a: &[String]) {
     let Some(p) = a.first() else { crate::errors::fail("LO-E001", "usage: loci-wgs html PREFIX") };
-    let prefix = p.trim_end_matches(".html").trim_end_matches(".json").trim_end_matches(".mt").trim_end_matches(".y").trim_end_matches(".repeats");
+    let prefix = p.trim_end_matches(".html").trim_end_matches(".json").trim_end_matches(".mt").trim_end_matches(".y").trim_end_matches(".repeats").trim_end_matches(".pgx");
     match write(prefix) {
         Ok(out) => eprintln!("[html] wrote {out}"),
         Err(e) if e.contains("no result") => crate::errors::fail("LO-E021", &e),

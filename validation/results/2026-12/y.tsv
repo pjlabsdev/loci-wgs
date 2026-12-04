@@ -1,0 +1,4 @@
+set	men_with_truth	truth_snp_not_in_list	consistent	too_shallow	wrong	consistent_pct_ci95	father_son_pairs	same_haplogroup	same_pct_ci95
+dev	26	0	26	0	0	100.0 % (87.1-100.0)	0	0	-
+check	88	2	85	0	1	98.8 % (93.7-99.8)	49	49	100.0 % (92.7-100.0)
+all	114	2	111	0	1	99.1 % (95.1-99.8)	49	49	100.0 % (92.7-100.0)

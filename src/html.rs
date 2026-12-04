@@ -568,8 +568,8 @@ fn one(d: &Data, de: bool) -> String {
     o.push_str(&format!(
         "<footer><p>loci-wgs · PJ Labs · <a href=\"{REPO}\">{REPO}</a></p><p>{}</p><p>{}</p></footer>\n",
         t(
-            "Bäume: PhyloTree Build 17 (van Oven & Kayser 2009, rCRS-Fassung mit Gewichten von Haplogrep 3, Schönherr et al. 2023); YFull-Baum mit der Markerliste von Yleaf (Ralf et al. 2018).",
-            "Trees: PhyloTree Build 17 (van Oven & Kayser 2009, rCRS version with the weights of Haplogrep 3, Schönherr et al. 2023); YFull tree with the marker list of Yleaf (Ralf et al. 2018)."
+            "Bäume: PhyloTree Build 17 (van Oven 2015, rCRS-Fassung mit Gewichten von Haplogrep 3, Schönherr et al. 2023); YFull-Baum mit der Markerliste von Yleaf (Ralf et al. 2018).",
+            "Trees: PhyloTree Build 17 (van Oven 2015, rCRS version with the weights of Haplogrep 3, Schönherr et al. 2023); YFull tree with the marker list of Yleaf (Ralf et al. 2018)."
         ),
         t("Nur für die Forschung. Eine Haplogruppe beschreibt die mütterliche oder väterliche Linie, nicht die Herkunft eines Menschen als Ganzes.", "Research use only. A haplogroup describes the maternal or paternal line, not the ancestry of a person as a whole.")
     ));

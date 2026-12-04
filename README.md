@@ -8,7 +8,10 @@ Teil von PJ Labs: Jedes externe Werkzeug der Genom-Auswertung wird durch ein eig
 
 ## Stand
 
-In Entwicklung. Die Verfahren entstehen zuerst in Genome 4 und werden hierher ausgegliedert, sobald sie gegen ihr Original gemessen sind.
+In Entwicklung, noch kein Release.
+
+- **mtDNA-Haplogruppe** (`loci-wgs mt`) und **Y-Haplogruppe** (`loci-wgs y`) aus BAM/CRAM laufen. 1000 Genomes 30x: Mutter und Kind gleich in 100 von 100 Trios, Vater und Sohn gleich in 49 von 49 Paaren, Y passend zu Poznik et al. 2016 in 111 von 112 Männern ([Validierung](validation/README.md), Tabellen in `validation/results/2026-12/`). Der Vergleich mit Haplogrep 3 und Yleaf auf denselben Daten steht noch aus.
+- Ergebnis als JSON, TSV und Ergebnisseite `PREFIX.html`; Protokoll `genome.log.v1`, Fehlercodes, MCP-Server: [Handbuch](docs/README.md).
 
 ## Plan
 

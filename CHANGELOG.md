@@ -10,4 +10,5 @@
 - Protokoll je Teil: `PREFIX.mt.log.jsonl` und `PREFIX.y.log.jsonl` (vorher `PREFIX.log.jsonl`, ein y-Lauf mit gleichem Präfix überschrieb das mt-Protokoll); MCP-Werkzeuge nehmen dazu `part`.
 - Ergebnisseite `PREFIX.html` (beide Teile, Deutsch/Englisch, Reiter Ergebnis/Details ohne JavaScript, hell/dunkel, Druck mit Seitenzahlen): mtDNA-Karte mit Tiefe, Weg im Baum mit gefundenen und fehlenden Polymorphismen, Heteroplasmien mit 95-%-Intervall (Wilson), Y-Marker je Knoten. Neu `loci-wgs html PREFIX`. `PREFIX.mt.json` hat dafür `depth_per_100bp` und `haplogroup.path`.
 - Fehlercode LO-E021 war in `diag` benutzt, aber nicht in der Liste; ein Test prüft jetzt jeden benutzten Code.
+- `loci-wgs-validate` (Rust) und Ordner `validation/` (Datenlisten, Wahrheiten, Befehle, Tabellen in `results/2026-12/`): mt Mutter-Kind 100/100 (95-%-Intervall 96,3-100), Y 111 von 112 zu Poznik 2016 passend, Vater-Sohn 49/49, getrennt nach Entwicklungs- und Prüfsatz.
 - Gemeinsamer Kern: Zielregion aus BAM/CRAM (CRAM-Container mehrfädig entpackt, Reihenfolge und Ergebnis unabhängig von der Threadzahl), Pileup mit normalisierten Indels, Pileup an bekannten Stellen.

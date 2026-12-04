@@ -1,5 +1,42 @@
-# Validierung
+# Validation
 
-Hier entstehen Datenlisten, Quellen der Wahrheit und die Befehle, mit denen
-jede Zahl aus Paper, Release und PR nachgerechnet werden kann
-(`loci-wgs-validate`). Die Wahrheit ist unabhängig vom ersetzten Original.
+Every number about the quality of loci-wgs comes from `loci-wgs-validate` on the data listed here. Nothing in this folder comes from the tools loci-wgs replaces: the truths are family relations and calls made from other sequence data.
+
+## Truths
+
+| part | truth | why it is independent | file |
+|---|---|---|---|
+| mtDNA | mother and child have the same haplogroup (the mtDNA is inherited from the mother without recombination) | family relations of the 1000 Genomes pedigree, not a tool result | `data/mother_child_trios.tsv` (child, father, mother, sex of child, population) |
+| Y | father and son have the same haplogroup | 1000 Genomes pedigree | `data/father_son.tsv` (father, son) |
+| Y | the deepest SNP Poznik et al. 2016 observed in the same man must lie on the path of the haplogroup | low-coverage and exome data of 1000 Genomes phase 3, other calls and other tree | `data/poznik2016_y.txt` (file `1000Y.sample_level_haplogroup_calls.ver4b.txt` of Poznik et al. 2016, Nat Genet 48:593) |
+
+For the mtDNA the expected but missing polymorphisms (`missing`) and the polymorphisms the haplogroup does not explain (`extra`) are counted as well: a better variant call lowers both without changing correct haplogroups.
+
+## Samples
+
+- 1000 Genomes 30x high-coverage CRAMs on GRCh38 (Byrska-Bishop et al. 2022), only chrM or chrY fetched (`data/urls.tsv`).
+- mtDNA: 252 samples (`data/mt_samples.txt`): the 100 mother-child trios and 52 unrelated samples of all populations.
+- Y: 174 men (`data/y_samples.txt`): the 49 father-son pairs and men with a call in Poznik et al. 2016.
+- Development set: `data/dev.txt` (52 samples). Changes are tuned on it; the rest is the check set and reported separately (column `set`). Neither is unseen: claims for a release need a new, frozen set.
+
+## Commands
+
+```
+# data (about 30 MB per sample for chrM, 60 MB for chrY)
+validation/scripts/fetch.sh validation/data/mt_samples.txt 24 kg/mt
+validation/scripts/fetch.sh validation/data/y_samples.txt 23 kg/ychr
+
+# loci-wgs on every sample (trees and markers as in docs/daten.md, REF = GRCh38 with chrM and chrY)
+for s in $(cat validation/data/mt_samples.txt); do loci-wgs mt kg/mt/$s.cram phylotree-17.2 out/$s --ref REF.fa -t 1; done
+for s in $(cat validation/data/y_samples.txt); do loci-wgs y kg/ychr/$s.cram tree.json new_positions.txt outy/$s --ref REF.fa -t 1; done
+
+# the tables
+loci-wgs-validate mt out --trios validation/data/mother_child_trios.tsv --dev validation/data/dev.txt --out validation/results/2026-12/mt.tsv
+loci-wgs-validate y outy --tree tree.json --positions new_positions.txt --truth validation/data/poznik2016_y.txt --pairs validation/data/father_son.tsv --dev validation/data/dev.txt --out validation/results/2026-12/y.tsv
+```
+
+`--base DIR` compares with the results of an earlier version (each changed haplogroup, missing and extra by name). `--other NAME=FILE` adds another tool's haplogroups (Haplogrep 3 `classify` output) to the mother-child table.
+
+## Results
+
+`results/2026-12/`: `mt.tsv` and `y.tsv` of the current version. Proportions carry their 95 % interval after Wilson.

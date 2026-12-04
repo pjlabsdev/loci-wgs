@@ -6,10 +6,19 @@ license = "MIT"
 description = "Besondere Genorte aus WGS: Wiederholungs-Expansionen, mtDNA- und Y-Haplogruppen, Pharmakogene."
 repository = "https://github.com/pjlabsdev/loci-wgs"
 authors = ["Peter Jungwirth <info@pjlabs.dev>"]
+autobins = false
 
 [lib]
 name = "lociwgs"
 path = "src/lib.rs"
+
+[[bin]]
+name = "loci-wgs"
+path = "src/main.rs"
+
+[[bin]]
+name = "loci-wgs-validate"
+path = "src/bin/validate.rs"
 
 [dependencies]
 flate2 = "1"

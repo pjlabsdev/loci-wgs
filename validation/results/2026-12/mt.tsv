@@ -1,0 +1,4 @@
+set	tool	mother_child_pairs	same_haplogroup	same_pct_ci95	samples	missing	extra	score_median	score_min
+dev	loci-wgs	0	0	-	52	15	208	0.9643	0.8403
+check	loci-wgs	100	100	100.0 % (96.3-100.0)	200	56	781	0.9740	0.8001
+all	loci-wgs	100	100	100.0 % (96.3-100.0)	252	71	989	0.9723	0.8001

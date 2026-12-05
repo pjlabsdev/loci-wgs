@@ -555,6 +555,10 @@ fn ctx_called() -> bool {
     std::env::var("LOCI_STR_CTX_CALLED").map(|v| v != "0").unwrap_or(true)
 }
 
+fn ctx_phase() -> bool {
+    std::env::var("LOCI_STR_CTX_PHASE").map(|v| v != "0").unwrap_or(true)
+}
+
 fn few_span() -> bool {
     std::env::var("LOCI_STR_FEW_SPAN").map(|v| v != "0").unwrap_or(true)
 }
@@ -627,6 +631,13 @@ const IRR_ELSEWHERE: f64 = 0.05;
 /// (1000G trios, TBP: alleles of 34 and 36 GCA in 150 bp reads)
 #[allow(clippy::too_many_arguments)]
 fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32], foreign: &[u32], irr: u32, ploidy: u8, read_len: usize, ctx: usize, dens: f64) -> VariantCall {
+    genotype_pos_phased(id, unit, ref_copies, exact, bounds, foreign, irr, ploidy, read_len, ctx, None, dens)
+}
+
+/// as genotype_pos; `pair`: the room the other repeats take on each allele, tried in both
+/// orders, where they differ between the alleles
+#[allow(clippy::too_many_arguments)]
+fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32], foreign: &[u32], irr: u32, ploidy: u8, read_len: usize, ctx: usize, pair: Option<[usize; 2]>, dens: f64) -> VariantCall {
     let mut sp: BTreeMap<u32, u32> = BTreeMap::new();
     for &c in exact {
         *sp.entry(c).or_default() += 1;
@@ -658,15 +669,17 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
         lmax = lmax.max(((r.saturating_sub(2 * PARTIAL)) / u) as u32 + 2).min(3000 / u as u32);
     }
     let pos: Vec<Positions> = (0..=lmax).map(|l| positions(l, u, r)).collect();
+    let tab = |c: usize| -> Vec<Positions> { let r = read_len.saturating_sub(c).max(2 * FLANK); (0..=lmax).map(|l| positions(l, u, r)).collect() };
+    let pair_tabs: Option<[Vec<Positions>; 2]> = pair.map(|[a, b]| [tab(a), tab(b)]);
     // chance of one read of each kind and value under one allele, as positions
     let rates = stutter_rates(id);
-    let n_span = |c: u32, l: u32| pos[l as usize].spanning * rates.map_or_else(|| stutter(c, l), |r| stutter_with(c, l, r));
-    let n_bound = |b: u32, l: u32| {
-        let p = &pos[l as usize];
+    let n_span_in = |t: &[Positions], c: u32, l: u32| t[l as usize].spanning * rates.map_or_else(|| stutter(c, l), |r| stutter_with(c, l, r));
+    let n_bound_in = |t: &[Positions], b: u32, l: u32| {
+        let p = &t[l as usize];
         if b < l { p.per_bound } else { p.per_bound * 0.1 * 0.3f64.powi((b - l) as i32) }
     };
-    let total = |l: u32| {
-        let p = &pos[l as usize];
+    let total_in = |t: &[Positions], l: u32| {
+        let p = &t[l as usize];
         p.spanning + 2.0 * p.per_bound * p.bounds as f64 + p.inside
     };
     // an allele that should show in several spanning reads needs at least 2 of them and 10 % (as
@@ -678,30 +691,37 @@ fn genotype_pos(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &
     if allowed.is_empty() {
         allowed = (0..=lcall).collect();
     }
-    let ll = |g: &[u32]| -> f64 {
-        let tot: f64 = g.iter().map(|&l| total(l)).sum();
+    // allele i of g reads its chances from table ts[i]
+    let ll_in = |g: &[u32], ts: [&[Positions]; 2]| -> f64 {
+        let tot: f64 = g.iter().enumerate().map(|(i, &l)| total_in(ts[i], l)).sum();
         if tot <= 0.0 {
             return f64::NEG_INFINITY;
         }
         let k = |n: f64| ((1.0 - POS_NOISE) * n / tot + POS_NOISE / 100.0).log10();
         let mut s = 0.0;
         for (&c, &m) in &sp {
-            s += m as f64 * k(g.iter().map(|&l| n_span(c, l)).sum());
+            s += m as f64 * k(g.iter().enumerate().map(|(i, &l)| n_span_in(ts[i], c, l)).sum());
         }
         for (&b, &m) in &fl {
-            s += m as f64 * k(g.iter().map(|&l| n_bound(b, l)).sum());
+            s += m as f64 * k(g.iter().enumerate().map(|(i, &l)| n_bound_in(ts[i], b, l)).sum());
         }
         // a read of another sequence comes only from an allele no read spans
         for (&b, &m) in &fo {
-            s += m as f64 * k(g.iter().filter(|&&l| !sp.contains_key(&l)).map(|&l| n_bound(b, l)).sum());
+            s += m as f64 * k(g.iter().enumerate().filter(|(_, l)| !sp.contains_key(l)).map(|(i, &l)| n_bound_in(ts[i], b, l)).sum());
         }
         if irr > 0 {
             // a read inside the repeat may come from the same unit elsewhere in the genome
             // (1000G: TCF4 with 9 such reads and clean spanning reads of 11 and 23 copies)
-            let n: f64 = g.iter().map(|&l| pos[l as usize].inside).sum();
+            let n: f64 = g.iter().enumerate().map(|(i, &l)| ts[i][l as usize].inside).sum();
             s += irr as f64 * ((1.0 - IRR_ELSEWHERE) * n / tot + IRR_ELSEWHERE).log10();
         }
         s
+    };
+    let ll = |g: &[u32]| -> f64 {
+        match &pair_tabs {
+            Some([a, b]) if g.len() == 2 => ll_in(g, [a, b]).max(ll_in(g, [b, a])),
+            _ => ll_in(g, [&pos, &pos]),
+        }
     };
     let mut best: (f64, Vec<u32>) = (f64::NEG_INFINITY, vec![]);
     let mut second = f64::NEG_INFINITY;
@@ -858,6 +878,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         // CNBP: CA 18/23 against 18 in the reference). LOCI_STR_CTX_CALLED=0: reference length
         let nrep = l.repeats().count();
         let mut seg_len: Vec<Option<usize>> = vec![None; l.segments.len()];
+        let mut seg_geno: Vec<Option<Vec<u32>>> = vec![None; l.segments.len()];
         if pos_model() && ctx_called() && nrep > 1 {
             for (k, s) in l.repeats().enumerate() {
                 let rc = ((s.ref_end - s.ref_start) / s.seq.len().max(1)) as u32;
@@ -869,6 +890,9 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
                 if !v.genotype.is_empty() {
                     let mean = v.genotype.iter().sum::<u32>() as f64 / v.genotype.len() as f64;
                     seg_len[at] = Some((mean * s.seq.len() as f64).round() as usize);
+                    let mut g = v.genotype.clone();
+                    g.sort_unstable();
+                    seg_geno[at] = Some(g);
                 }
             }
         }
@@ -885,7 +909,22 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
                 let left: usize = l.segments[..at].iter().map(len).sum();
                 let right: usize = l.segments[at + 1..].iter().map(len).sum();
                 let ctx = left.min(right);
-                genotype_pos(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], ev.irr[k], ploidy, ev.read_len, ctx, dens)
+                // the room on each allele: the other repeats at the shorter and at the longer of
+                // their two lengths, which allele of this repeat lies with which tried both ways
+                // (LOCI_STR_CTX_PHASE=0: the mean for both, as before)
+                let side = |r: std::ops::Range<usize>, j: usize| -> usize {
+                    l.segments[r.clone()].iter().zip(r).map(|(x, i)| match (&seg_geno[i], x.repeat) {
+                        (Some(g), true) if g.len() == 2 => g[j] as usize * x.seq.len(),
+                        _ => len(x),
+                    }).sum()
+                };
+                let pair = if ctx_phase() && ploidy == 2 {
+                    let c: Vec<usize> = (0..2).map(|j| side(0..at, j).min(side(at + 1..l.segments.len(), j))).collect();
+                    if c[0] != c[1] { Some([c[0], c[1]]) } else { None }
+                } else {
+                    None
+                };
+                genotype_pos_phased(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], ev.irr[k], ploidy, ev.read_len, ctx, pair, dens)
             } else {
                 genotype(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], ev.irr[k], ploidy, dens, ev.read_len)
             };
@@ -958,6 +997,21 @@ mod tests {
         let at = |ctx| genotype_pos("CNBP_CAGA", b"CAGA", 10, &exact, &bounds, &[], 0, 2, 150, ctx, dens).genotype;
         assert_eq!(at(36), vec![7, 7]);
         assert_eq!(at(46), vec![7, 13]);
+    }
+
+    #[test]
+    fn room_per_allele_is_tried_both_ways() {
+        // the same room on both alleles gives what genotype_pos gives; different room is
+        // paired with the alleles both ways, so swapping it changes nothing
+        let exact = vec![7, 7, 7, 9, 9];
+        let bounds = vec![2, 4, 5, 6, 7, 8, 9, 9];
+        let dens = 30.0 / 2.0 / 130.0;
+        let one = genotype_pos("CNBP_CAGA", b"CAGA", 10, &exact, &bounds, &[], 0, 2, 150, 40, dens);
+        let same = genotype_pos_phased("CNBP_CAGA", b"CAGA", 10, &exact, &bounds, &[], 0, 2, 150, 40, Some([40, 40]), dens);
+        assert_eq!((one.genotype, one.lod), (same.genotype, same.lod));
+        let ab = genotype_pos_phased("CNBP_CAGA", b"CAGA", 10, &exact, &bounds, &[], 0, 2, 150, 41, Some([36, 46]), dens);
+        let ba = genotype_pos_phased("CNBP_CAGA", b"CAGA", 10, &exact, &bounds, &[], 0, 2, 150, 41, Some([46, 36]), dens);
+        assert_eq!((ab.genotype, ab.lod, ab.ci), (ba.genotype, ba.lod, ba.ci));
     }
 
     #[test]

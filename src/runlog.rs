@@ -198,6 +198,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_FLANK_EDIT", "1 (0: a flank is found in a read with up to 2 mismatches only; 1: also with up to 2 edits including insertions and deletions)"),
     ("LOCI_STR_CTX_CALLED", "1 (0: the other repeats of a locus take room in the read at reference length; 1: at the mean length called in the sample)"),
     ("LOCI_STR_CTX_PHASE", "1 (0: the other repeats of a locus take the same room on both alleles; 1: their shorter and longer length, paired with the alleles both ways)"),
+    ("LOCI_STR_SPLIT", "1 (0: TBP is called as one GCA repeat; 1: also as the three stretches between its fixed interruptions, added up)"),
     ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_PGX_INDEL_ERR", "1 (0: read error 2 % at every position; 1: 6 % at indels whose alleles differ in length)"),
     ("LOCI_PGX_NOVEL", "1 (0: every alt read the pair does not carry costs the read error; 1: a variant no named allele of the pair carries costs at most 5 log10)"),

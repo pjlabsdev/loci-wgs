@@ -798,6 +798,155 @@ fn contig_name(h: &input::Header, c: &str) -> Option<String> {
     [format!("chr{c}"), c.to_string(), c.trim_start_matches("chr").to_string()].into_iter().find(|n| h.contigs.iter().any(|x| &x.name == n))
 }
 
+/// LOCI_STR_SPLIT=0 calls TBP as one GCA repeat only, as before
+fn split_on() -> bool {
+    std::env::var("LOCI_STR_SPLIT").map(|v| v != "0").unwrap_or(true)
+}
+
+/// loci whose repeat holds fixed interruptions: the stretches between them are called as repeats
+/// of their own and the alleles added up. A read that holds one flank and reaches past an
+/// interruption then measures its stretch exactly, where as one repeat it only gives a lower
+/// bound (TBP, 1000G HG02575: the 38 allele in one spanning read, but in 5 reads from the right
+/// flank to the CAACAGCAA interruption; 150 bp reads span few of the 34-40 GCA alleles).
+/// The stretches of TBP alleles: (GCA)n ACAACAACA (GCA)n ACAGCAACA (GCA)n
+const SPLIT: &[(&str, usize, usize, &str, [(usize, usize); 3])] =
+    &[("TBP", 170561906, 170562017, "(GCA)*ACAACAACA(GCA)*ACAGCAACA(GCA)*", [(170561906, 170561918), (170561927, 170561951), (170561960, 170562017)])];
+
+fn split_locus(l: &catalog::Locus) -> Option<catalog::Locus> {
+    if !split_on() || !pos_model() || l.repeats().count() != 1 {
+        return None;
+    }
+    let (_, _, _, st, rg) = SPLIT.iter().find(|x| x.0 == l.id && x.1 == l.start && x.2 == l.end)?;
+    let regions: Vec<String> = rg.iter().map(|(a, b)| format!("\"{}:{a}-{b}\"", l.contig)).collect();
+    let ids: Vec<String> = (1..=rg.len()).map(|i| format!("\"{}_{i}\"", l.id)).collect();
+    let text = format!("[{{\"LocusId\":\"{}\",\"LocusStructure\":\"{st}\",\"ReferenceRegion\":[{}],\"VariantId\":[{}]}}]", l.id, regions.join(","), ids.join(","));
+    catalog::parse(&text).ok()?.pop()
+}
+
+/// alleles and intervals of the stretches added up, in the pairing closest to `whole`
+fn add_up(parts: &[(Vec<u32>, Vec<[u32; 2]>)], fixed: u32, whole: &[u32]) -> (Vec<u32>, Vec<[u32; 2]>) {
+    let n = whole.len();
+    let mut best: Option<(u32, Vec<u32>, Vec<[u32; 2]>)> = None;
+    for flips in 0..(1u32 << (parts.len() - 1)) {
+        let side = |k: usize, j: usize| if k > 0 && n == 2 && flips >> (k - 1) & 1 == 1 { 1 - j } else { j };
+        let g: Vec<u32> = (0..n).map(|j| fixed + parts.iter().enumerate().map(|(k, p)| p.0[side(k, j)]).sum::<u32>()).collect();
+        let ci: Vec<[u32; 2]> = (0..n).map(|j| {
+            let c = |e: usize| fixed + parts.iter().enumerate().map(|(k, p)| p.1[side(k, j)][e]).sum::<u32>();
+            [c(0), c(1)]
+        }).collect();
+        let mut o: Vec<usize> = (0..n).collect();
+        o.sort_by_key(|&j| g[j]);
+        let g: Vec<u32> = o.iter().map(|&j| g[j]).collect();
+        let ci: Vec<[u32; 2]> = o.iter().map(|&j| ci[j]).collect();
+        let cost: u32 = g.iter().zip(whole).map(|(a, b)| a.abs_diff(*b)).sum();
+        if best.as_ref().is_none_or(|b| cost < b.0) {
+            best = Some((cost, g, ci));
+        }
+        if n == 1 {
+            break;
+        }
+    }
+    let (_, g, ci) = best.unwrap();
+    (g, ci)
+}
+
+/// the alleles of the stretches added up; which allele of one stretch lies with which of the
+/// next is not in the reads that hold only one, so the pairing closest to the call of the whole
+/// repeat is taken
+fn split_call(l: &catalog::Locus, sub: &catalog::Locus, ev: &Evidence, ploidy: u8, dens: f64, variants: &mut [VariantCall]) {
+    let parts = call_variants(sub, ev, ploidy, dens);
+    let v = &mut variants[0];
+    let n = v.genotype.len();
+    if n == 0 || parts.iter().any(|p| p.genotype.len() != n || p.ci.as_ref().is_none_or(|c| c.len() != n)) {
+        return;
+    }
+    let unit = l.repeats().next().map(|s| s.seq.len()).unwrap_or(1).max(1);
+    let fixed = (sub.segments.iter().filter(|s| !s.repeat).map(|s| s.seq.len()).sum::<usize>() / unit) as u32;
+    let ps: Vec<(Vec<u32>, Vec<[u32; 2]>)> = parts.iter().map(|p| (p.genotype.clone(), p.ci.clone().unwrap())).collect();
+    let (g, ci) = add_up(&ps, fixed, &v.genotype);
+    // a stretch can take a length no read shows (1000G HG04198: 9/25 GCA in the middle stretch,
+    // 9 in all 37 reads that pass it); a sum outside the interval of the whole repeat keeps the
+    // call of the whole repeat (1000G 200 trios: 4 lost instead of 10, 24 won)
+    if let Some(w) = &v.ci {
+        let lo = w.iter().map(|x| x[0]).min().unwrap_or(0);
+        let hi = w.iter().map(|x| x[1]).max().unwrap_or(0);
+        if g.iter().any(|&x| x < lo || x > hi) {
+            runlog::decision("repeats_call", &v.id, &format!("{:?}", v.genotype), "sum of the stretches outside the interval of the whole repeat", json!({"sum": g, "stretches": parts.iter().map(|p| p.genotype.clone()).collect::<Vec<_>>()}));
+            return;
+        }
+    }
+    runlog::decision("repeats_call", &v.id, &format!("{g:?}"), "sum of the stretches between fixed interruptions", json!({"whole_repeat": v.genotype, "stretches": parts.iter().map(|p| p.genotype.clone()).collect::<Vec<_>>()}));
+    v.genotype = g;
+    v.ci = Some(ci);
+}
+
+/// genotypes of the repeats of one locus
+fn call_variants(l: &catalog::Locus, ev: &Evidence, ploidy: u8, dens: f64) -> Vec<VariantCall> {
+    let mut variants = vec![];
+    // the other repeats of the locus take room in the read at the length they show in this
+    // sample (mean of their two alleles) rather than at reference length (1000G HG02856
+    // CNBP: CA 18/23 against 18 in the reference). LOCI_STR_CTX_CALLED=0: reference length
+    let nrep = l.repeats().count();
+    let mut seg_len: Vec<Option<usize>> = vec![None; l.segments.len()];
+    let mut seg_geno: Vec<Option<Vec<u32>>> = vec![None; l.segments.len()];
+    if pos_model() && ctx_called() && nrep > 1 {
+        for (k, s) in l.repeats().enumerate() {
+            let rc = ((s.ref_end - s.ref_start) / s.seq.len().max(1)) as u32;
+            let len = |x: &catalog::Segment| if x.repeat { x.ref_end - x.ref_start } else { x.seq.len() };
+            let at = l.segments.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(0);
+            let left: usize = l.segments[..at].iter().map(len).sum();
+            let right: usize = l.segments[at + 1..].iter().map(len).sum();
+            let v = genotype_pos(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], ev.irr[k], ploidy, ev.read_len, left.min(right), dens);
+            if !v.genotype.is_empty() {
+                let mean = v.genotype.iter().sum::<u32>() as f64 / v.genotype.len() as f64;
+                seg_len[at] = Some((mean * s.seq.len() as f64).round() as usize);
+                let mut g = v.genotype.clone();
+                g.sort_unstable();
+                seg_geno[at] = Some(g);
+            }
+        }
+    }
+    for (k, s) in l.repeats().enumerate() {
+        let rc = ((s.ref_end - s.ref_start) / s.seq.len().max(1)) as u32;
+        let v = if pos_model() {
+            // the other parts of the locus at reference length on the nearer side take room
+            // in the read (a read that holds one flank counts the parts it fully passes)
+            let len = |x: &catalog::Segment| {
+                let i = l.segments.iter().position(|y| std::ptr::eq(x, y)).unwrap_or(0);
+                if x.repeat { seg_len[i].unwrap_or(x.ref_end - x.ref_start) } else { x.seq.len() }
+            };
+            let at = l.segments.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(0);
+            let left: usize = l.segments[..at].iter().map(len).sum();
+            let right: usize = l.segments[at + 1..].iter().map(len).sum();
+            let ctx = left.min(right);
+            // the room on each allele: the other repeats at the shorter and at the longer of
+            // their two lengths, which allele of this repeat lies with which tried both ways
+            // (LOCI_STR_CTX_PHASE=0: the mean for both, as before)
+            let side = |r: std::ops::Range<usize>, j: usize| -> usize {
+                l.segments[r.clone()].iter().zip(r).map(|(x, i)| match (&seg_geno[i], x.repeat) {
+                    (Some(g), true) if g.len() == 2 => g[j] as usize * x.seq.len(),
+                    _ => len(x),
+                }).sum()
+            };
+            let pair = if ctx_phase() && ploidy == 2 {
+                let c: Vec<usize> = (0..2).map(|j| side(0..at, j).min(side(at + 1..l.segments.len(), j))).collect();
+                if c[0] != c[1] { Some([c[0], c[1]]) } else { None }
+            } else {
+                None
+            };
+            genotype_pos_phased(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], ev.irr[k], ploidy, ev.read_len, ctx, pair, dens)
+        } else {
+            genotype(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], ev.irr[k], ploidy, dens, ev.read_len)
+        };
+        runlog::trace(&s.id, "repeat", json!({"spanning": v.spanning_copies, "flanking": v.flanking_copies, "in_repeat": ev.irr[k], "genotype": v.genotype}));
+        if v.evidence != "spanning" {
+            runlog::decision("repeats_call", &s.id, &format!("{:?}", v.genotype), "allele longer than the spanning reads show", json!({"evidence": v.evidence, "flanking": v.flanking_copies, "in_repeat": ev.irr[k]}));
+        }
+        variants.push(v);
+    }
+    variants
+}
+
 pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
     let (text, cat_name) = match o.catalog {
         Some(p) => (std::fs::read_to_string(p).map_err(|e| ("LO-E030", format!("catalog {p}: {e}")))?, p.to_string()),
@@ -867,72 +1016,14 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         }
     };
     let mut out = vec![];
-    for (l, ev) in loci.iter().zip(&evs) {
+    for (li, (l, ev)) in loci.iter().zip(&evs).enumerate() {
         let c = l.contig.trim_start_matches("chr");
         let ploidy: u8 = if c == "Y" || (c == "X" && sex == "male") { 1 } else { 2 };
         // read starts per base and chromosome copy, from the reads that hold the left flank
         let dens = if ev.read_len > FLANK { ev.flank_reads as f64 / ploidy as f64 / (ev.read_len - FLANK) as f64 } else { 0.0 };
-        let mut variants = vec![];
-        // the other repeats of the locus take room in the read at the length they show in this
-        // sample (mean of their two alleles) rather than at reference length (1000G HG02856
-        // CNBP: CA 18/23 against 18 in the reference). LOCI_STR_CTX_CALLED=0: reference length
-        let nrep = l.repeats().count();
-        let mut seg_len: Vec<Option<usize>> = vec![None; l.segments.len()];
-        let mut seg_geno: Vec<Option<Vec<u32>>> = vec![None; l.segments.len()];
-        if pos_model() && ctx_called() && nrep > 1 {
-            for (k, s) in l.repeats().enumerate() {
-                let rc = ((s.ref_end - s.ref_start) / s.seq.len().max(1)) as u32;
-                let len = |x: &catalog::Segment| if x.repeat { x.ref_end - x.ref_start } else { x.seq.len() };
-                let at = l.segments.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(0);
-                let left: usize = l.segments[..at].iter().map(len).sum();
-                let right: usize = l.segments[at + 1..].iter().map(len).sum();
-                let v = genotype_pos(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], ev.irr[k], ploidy, ev.read_len, left.min(right), dens);
-                if !v.genotype.is_empty() {
-                    let mean = v.genotype.iter().sum::<u32>() as f64 / v.genotype.len() as f64;
-                    seg_len[at] = Some((mean * s.seq.len() as f64).round() as usize);
-                    let mut g = v.genotype.clone();
-                    g.sort_unstable();
-                    seg_geno[at] = Some(g);
-                }
-            }
-        }
-        for (k, s) in l.repeats().enumerate() {
-            let rc = ((s.ref_end - s.ref_start) / s.seq.len().max(1)) as u32;
-            let v = if pos_model() {
-                // the other parts of the locus at reference length on the nearer side take room
-                // in the read (a read that holds one flank counts the parts it fully passes)
-                let len = |x: &catalog::Segment| {
-                    let i = l.segments.iter().position(|y| std::ptr::eq(x, y)).unwrap_or(0);
-                    if x.repeat { seg_len[i].unwrap_or(x.ref_end - x.ref_start) } else { x.seq.len() }
-                };
-                let at = l.segments.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(0);
-                let left: usize = l.segments[..at].iter().map(len).sum();
-                let right: usize = l.segments[at + 1..].iter().map(len).sum();
-                let ctx = left.min(right);
-                // the room on each allele: the other repeats at the shorter and at the longer of
-                // their two lengths, which allele of this repeat lies with which tried both ways
-                // (LOCI_STR_CTX_PHASE=0: the mean for both, as before)
-                let side = |r: std::ops::Range<usize>, j: usize| -> usize {
-                    l.segments[r.clone()].iter().zip(r).map(|(x, i)| match (&seg_geno[i], x.repeat) {
-                        (Some(g), true) if g.len() == 2 => g[j] as usize * x.seq.len(),
-                        _ => len(x),
-                    }).sum()
-                };
-                let pair = if ctx_phase() && ploidy == 2 {
-                    let c: Vec<usize> = (0..2).map(|j| side(0..at, j).min(side(at + 1..l.segments.len(), j))).collect();
-                    if c[0] != c[1] { Some([c[0], c[1]]) } else { None }
-                } else {
-                    None
-                };
-                genotype_pos_phased(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], ev.irr[k], ploidy, ev.read_len, ctx, pair, dens)
-            } else {
-                genotype(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], ev.irr[k], ploidy, dens, ev.read_len)
-            };
-            runlog::trace(&s.id, "repeat", json!({"spanning": v.spanning_copies, "flanking": v.flanking_copies, "in_repeat": ev.irr[k], "genotype": v.genotype}));
-            if v.evidence != "spanning" {
-                runlog::decision("repeats_call", &s.id, &format!("{:?}", v.genotype), "allele longer than the spanning reads show", json!({"evidence": v.evidence, "flanking": v.flanking_copies, "in_repeat": ev.irr[k]}));
-            }
-            variants.push(v);
+        let mut variants = call_variants(l, ev, ploidy, dens);
+        if let Some(sub) = split_locus(l) {
+            split_call(l, &sub, &collect(&sub, &refwins[li].1, refwins[li].0, &per[li]), ploidy, dens, &mut variants);
         }
         out.push(LocusCall { id: l.id.clone(), contig: l.contig.clone(), start: l.start, end: l.end, ploidy, flank_depth: ev.flank_reads, variants });
     }
@@ -943,6 +1034,29 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tbp_stretches_add_up_to_the_whole_repeat() {
+        // TBP split at its two fixed interruptions: 4 + 8 + 19 GCA and 6 in the interruptions
+        // make the 37 of the reference
+        let l = catalog::parse(catalog::BUILTIN).unwrap().into_iter().find(|l| l.id == "TBP").unwrap();
+        let sub = split_locus(&l).unwrap();
+        let rc: Vec<usize> = sub.repeats().map(|s| (s.ref_end - s.ref_start) / 3).collect();
+        assert_eq!(rc, vec![4, 8, 19]);
+        let fixed = sub.segments.iter().filter(|s| !s.repeat).map(|s| s.seq.len()).sum::<usize>() / 3;
+        assert_eq!(rc.iter().sum::<usize>() + fixed, 37);
+        // 1000G HG02575 (parents 33/34 and 37/38): as one repeat 34/34 from 7 spanning reads of
+        // 34 and one of 38; the right stretch 15/19 from reads that hold the right flank and
+        // the second interruption gives 34/38
+        let ci = |a: u32, b: u32| vec![[a, a], [b, b]];
+        let parts = vec![(vec![4, 4], ci(4, 4)), (vec![9, 9], ci(9, 9)), (vec![15, 19], ci(15, 19))];
+        assert_eq!(add_up(&parts, 6, &[34, 34]).0, vec![34, 38]);
+        // two stretches differ (1000G HG00450: 6/9 and 17/26): 36/42 or 33/45, the pairing
+        // closest to the whole repeat (36/41) is taken
+        let parts = vec![(vec![4, 4], ci(4, 4)), (vec![6, 9], ci(6, 9)), (vec![17, 26], ci(17, 26))];
+        assert_eq!(add_up(&parts, 6, &[36, 41]).0, vec![36, 42]);
+        assert_eq!(add_up(&parts, 6, &[34, 44]).0, vec![33, 45]);
+    }
 
     #[test]
     fn read_ending_in_an_interruption_is_open() {

@@ -808,15 +808,26 @@ fn split_on() -> bool {
 /// interruption then measures its stretch exactly, where as one repeat it only gives a lower
 /// bound (TBP, 1000G HG02575: the 38 allele in one spanning read, but in 5 reads from the right
 /// flank to the CAACAGCAA interruption; 150 bp reads span few of the 34-40 GCA alleles).
-/// The stretches of TBP alleles: (GCA)n ACAACAACA (GCA)n ACAGCAACA (GCA)n
-const SPLIT: &[(&str, usize, usize, &str, [(usize, usize); 3])] =
-    &[("TBP", 170561906, 170562017, "(GCA)*ACAACAACA(GCA)*ACAGCAACA(GCA)*", [(170561906, 170561918), (170561927, 170561951), (170561960, 170562017)])];
+/// The stretches of TBP alleles: (GCA)n ACAACAACA (GCA)n ACAGCAACA (GCA)n. FMR1 at its AGG
+/// of the reference: (CGG)n AGG (CGG)n (1000G 200 trios: FMR1 175 -> 180 Mendel-exact; alleles
+/// with a second AGG put it in a stretch as a mismatch, or their sum leaves the interval of the
+/// whole repeat and the whole call stays)
+const SPLIT: &[(&str, usize, usize, &str, &[(usize, usize)])] = &[
+    ("TBP", 170561906, 170562017, "(GCA)*ACAACAACA(GCA)*ACAGCAACA(GCA)*", &[(170561906, 170561918), (170561927, 170561951), (170561960, 170562017)]),
+    ("FMR1", 147912050, 147912110, "(CGG)*AGG(CGG)*", &[(147912050, 147912080), (147912083, 147912110)]),
+];
+
+/// LOCI_STR_SPLIT_FMR1=0 splits TBP only and gives the interval as the sum of the stretches, as
+/// before; 1 also splits FMR1 and keeps the interval of the whole repeat inside the sum's
+fn split_fmr1() -> bool {
+    std::env::var("LOCI_STR_SPLIT_FMR1").map(|v| v != "0").unwrap_or(true)
+}
 
 fn split_locus(l: &catalog::Locus) -> Option<catalog::Locus> {
     if !split_on() || !pos_model() || l.repeats().count() != 1 {
         return None;
     }
-    let (_, _, _, st, rg) = SPLIT.iter().find(|x| x.0 == l.id && x.1 == l.start && x.2 == l.end)?;
+    let (_, _, _, st, rg) = SPLIT.iter().find(|x| x.0 == l.id && x.1 == l.start && x.2 == l.end && (x.0 == "TBP" || split_fmr1()))?;
     let regions: Vec<String> = rg.iter().map(|(a, b)| format!("\"{}:{a}-{b}\"", l.contig)).collect();
     let ids: Vec<String> = (1..=rg.len()).map(|i| format!("\"{}_{i}\"", l.id)).collect();
     let text = format!("[{{\"LocusId\":\"{}\",\"LocusStructure\":\"{st}\",\"ReferenceRegion\":[{}],\"VariantId\":[{}]}}]", l.id, regions.join(","), ids.join(","));
@@ -876,6 +887,13 @@ fn split_call(l: &catalog::Locus, sub: &catalog::Locus, ev: &Evidence, ploidy: u
         }
     }
     runlog::decision("repeats_call", &v.id, &format!("{g:?}"), "sum of the stretches between fixed interruptions", json!({"whole_repeat": v.genotype, "stretches": parts.iter().map(|p| p.genotype.clone()).collect::<Vec<_>>()}));
+    // the interval spans that of the whole repeat as well: a stretch interval can be narrow
+    // where the whole repeat is not (1000G FMR1, 200 trios: allele in the interval 3751 -> 3749
+    // on the development set with the sum alone, 3752 with both)
+    let ci = match (&v.ci, split_fmr1()) {
+        (Some(w), true) if w.len() == ci.len() => ci.iter().zip(w).map(|(c, w)| [c[0].min(w[0]), c[1].max(w[1])]).collect(),
+        _ => ci,
+    };
     v.genotype = g;
     v.ci = Some(ci);
 }
@@ -1056,6 +1074,12 @@ mod tests {
         let parts = vec![(vec![4, 4], ci(4, 4)), (vec![6, 9], ci(6, 9)), (vec![17, 26], ci(17, 26))];
         assert_eq!(add_up(&parts, 6, &[36, 41]).0, vec![36, 42]);
         assert_eq!(add_up(&parts, 6, &[34, 44]).0, vec![33, 45]);
+        // FMR1 at the AGG of the reference: 10 + 9 CGG and the AGG make the 20 of the reference
+        let f = catalog::parse(catalog::BUILTIN).unwrap().into_iter().find(|l| l.id == "FMR1").unwrap();
+        let sub = split_locus(&f).unwrap();
+        let rc: Vec<usize> = sub.repeats().map(|s| (s.ref_end - s.ref_start) / 3).collect();
+        assert_eq!(rc, vec![10, 9]);
+        assert_eq!((f.end - f.start) / 3, 20);
     }
 
     #[test]

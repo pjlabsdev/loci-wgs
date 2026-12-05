@@ -551,6 +551,10 @@ fn span_limit() -> bool {
 }
 
 /// LOCI_STR_FEW_SPAN=0: a homozygous call keeps the 0.83 threshold however few reads span it
+fn ctx_called() -> bool {
+    std::env::var("LOCI_STR_CTX_CALLED").map(|v| v != "0").unwrap_or(true)
+}
+
 fn few_span() -> bool {
     std::env::var("LOCI_STR_FEW_SPAN").map(|v| v != "0").unwrap_or(true)
 }
@@ -849,12 +853,34 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         // read starts per base and chromosome copy, from the reads that hold the left flank
         let dens = if ev.read_len > FLANK { ev.flank_reads as f64 / ploidy as f64 / (ev.read_len - FLANK) as f64 } else { 0.0 };
         let mut variants = vec![];
+        // the other repeats of the locus take room in the read at the length they show in this
+        // sample (mean of their two alleles) rather than at reference length (1000G HG02856
+        // CNBP: CA 18/23 against 18 in the reference). LOCI_STR_CTX_CALLED=0: reference length
+        let nrep = l.repeats().count();
+        let mut seg_len: Vec<Option<usize>> = vec![None; l.segments.len()];
+        if pos_model() && ctx_called() && nrep > 1 {
+            for (k, s) in l.repeats().enumerate() {
+                let rc = ((s.ref_end - s.ref_start) / s.seq.len().max(1)) as u32;
+                let len = |x: &catalog::Segment| if x.repeat { x.ref_end - x.ref_start } else { x.seq.len() };
+                let at = l.segments.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(0);
+                let left: usize = l.segments[..at].iter().map(len).sum();
+                let right: usize = l.segments[at + 1..].iter().map(len).sum();
+                let v = genotype_pos(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], ev.irr[k], ploidy, ev.read_len, left.min(right), dens);
+                if !v.genotype.is_empty() {
+                    let mean = v.genotype.iter().sum::<u32>() as f64 / v.genotype.len() as f64;
+                    seg_len[at] = Some((mean * s.seq.len() as f64).round() as usize);
+                }
+            }
+        }
         for (k, s) in l.repeats().enumerate() {
             let rc = ((s.ref_end - s.ref_start) / s.seq.len().max(1)) as u32;
             let v = if pos_model() {
                 // the other parts of the locus at reference length on the nearer side take room
                 // in the read (a read that holds one flank counts the parts it fully passes)
-                let len = |x: &catalog::Segment| if x.repeat { x.ref_end - x.ref_start } else { x.seq.len() };
+                let len = |x: &catalog::Segment| {
+                    let i = l.segments.iter().position(|y| std::ptr::eq(x, y)).unwrap_or(0);
+                    if x.repeat { seg_len[i].unwrap_or(x.ref_end - x.ref_start) } else { x.seq.len() }
+                };
                 let at = l.segments.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(0);
                 let left: usize = l.segments[..at].iter().map(len).sum();
                 let right: usize = l.segments[at + 1..].iter().map(len).sum();
@@ -918,6 +944,20 @@ mod tests {
         let v = genotype_pos("C9ORF72", b"GGGGCC", 2, &exact, &bounds, &[], 0, 2, 150, 0, 25.0 / 2.0 / 98.0);
         let ci = v.ci.unwrap();
         assert!(ci[1][1] >= 8, "{ci:?} {:?}", v.genotype);
+    }
+
+    #[test]
+    fn room_taken_by_the_next_repeat_moves_the_call() {
+        // reads of CNBP_CAGA from the right pass the CA repeat first: the bases it takes decide
+        // which CAGA lengths spanning reads can show (1000G HG02615: 2 spanning reads of 7,
+        // flanking reads up to 10, parents 7/11; the CA alleles are 15/23, not the 18 of the
+        // reference). The genotype depends on that room, so it is taken at the called length
+        let exact = vec![7, 7];
+        let bounds = vec![2, 2, 4, 5, 5, 5, 6, 6, 6, 7, 7, 8, 10, 10];
+        let dens = 30.0 / 2.0 / 130.0;
+        let at = |ctx| genotype_pos("CNBP_CAGA", b"CAGA", 10, &exact, &bounds, &[], 0, 2, 150, ctx, dens).genotype;
+        assert_eq!(at(36), vec![7, 7]);
+        assert_eq!(at(46), vec![7, 13]);
     }
 
     #[test]

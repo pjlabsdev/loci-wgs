@@ -196,6 +196,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_IRR_DP", "1 (0: reads inside a repeat are aligned with the general graph run; 1: with a run on the unit cycle, same costs)"),
     ("LOCI_STR_SPAN_LIMIT", "1 (0: lengths up to 3 past the longest read evidence; 1: also up to the length no read can span)"),
     ("LOCI_STR_FLANK_EDIT", "1 (0: a flank is found in a read with up to 2 mismatches only; 1: also with up to 2 edits including insertions and deletions)"),
+    ("LOCI_STR_CTX_CALLED", "1 (0: the other repeats of a locus take room in the read at reference length; 1: at the mean length called in the sample)"),
     ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_PGX_INDEL_ERR", "1 (0: read error 2 % at every position; 1: 6 % at indels whose alleles differ in length)"),
     ("LOCI_PGX_NOVEL", "1 (0: every alt read the pair does not carry costs the read error; 1: a variant no named allele of the pair carries costs at most 5 log10)"),

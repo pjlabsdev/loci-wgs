@@ -717,11 +717,13 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
         }
         s
     };
+    let hp = het_prior();
     let ll = |g: &[u32]| -> f64 {
-        match &pair_tabs {
+        let x = match &pair_tabs {
             Some([a, b]) if g.len() == 2 => ll_in(g, [a, b]).max(ll_in(g, [b, a])),
             _ => ll_in(g, [&pos, &pos]),
-        }
+        };
+        if g.len() == 2 && g[0] != g[1] { x + hp } else { x }
     };
     let mut best: (f64, Vec<u32>) = (f64::NEG_INFINITY, vec![]);
     let mut second = f64::NEG_INFINITY;
@@ -824,6 +826,14 @@ const SPLIT: &[(&str, usize, usize, &str, &[(usize, usize)])] = &[
 
 /// LOCI_STR_SPLIT_FMR1=0 splits TBP only and gives the interval as the sum of the stretches, as
 /// before; 1 also splits FMR1 and keeps the interval of the whole repeat inside the sum's
+/// prior of a genotype under Hardy-Weinberg with equal allele frequencies: a/b has the two
+/// orders of a/a, so log10 2 more (with a flat prior close calls fell to the homozygote: 1000G
+/// HG02945 ATXN3 19/19 at lod 0.17, flanking reads up to 29, EH and the parents 19/31).
+/// LOCI_STR_HET_PRIOR=0: flat, as before
+fn het_prior() -> f64 {
+    if std::env::var("LOCI_STR_HET_PRIOR").map(|v| v != "0").unwrap_or(true) { 2f64.log10() } else { 0.0 }
+}
+
 fn split_atxn() -> bool {
     std::env::var("LOCI_STR_SPLIT_ATXN").map(|v| v != "0").unwrap_or(true)
 }
@@ -1061,6 +1071,18 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_call_is_not_pulled_to_the_homozygote() {
+        // 1000G HG02945 ATXN3: 9 spanning reads of 19, flanking reads up to 29; the parents and
+        // ExpansionHunter give 19/31. Flat prior: 19/19 at lod 0.17
+        let exact = vec![19; 9];
+        let fl = [(2, 3), (3, 1), (5, 2), (8, 2), (9, 2), (10, 2), (11, 1), (12, 2), (13, 2), (14, 1), (15, 1), (16, 3), (17, 3), (19, 1), (24, 1), (29, 1)];
+        let bounds: Vec<u32> = fl.iter().flat_map(|&(b, n)| std::iter::repeat_n(b, n)).collect();
+        let v = genotype_pos("ATXN3", b"GCT", 13, &exact, &bounds, &[], 0, 2, 150, 0, 24.0 / 2.0 / 130.0);
+        assert_eq!(v.genotype[0], 19);
+        assert!(v.genotype[1] >= 29, "{:?}", v.genotype);
+    }
 
     #[test]
     fn tbp_stretches_add_up_to_the_whole_repeat() {

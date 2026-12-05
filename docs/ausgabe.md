@@ -64,5 +64,6 @@ Schema `genome.loci-wgs.pgx.v1`: the allele definitions used and per gene:
 - `lod`: log10 likelihood over the next diplotype that differs; `equal`: diplotypes that explain the reads as well (phase unknown); `alternatives`: the next five with their distance
 - `unexplained`: positions whose reads the diplotype does not explain (a variant no named allele has); `low_coverage`: positions with fewer than 5 reads
 - `variants`: per defined position the VCF alleles, the reads per allele, the genotype and its quality
+- `copy_number` (CYP2D6 only): `total_depth` copies of CYP2D6 + CYP2D7 from depth and `total` its whole number, `body_reads` reads with the CYP2D6 and with the CYP2D7 base at the differing positions of the gene body, `cyp2d6` whole CYP2D6 genes (one: the second allele is *5; none: *5/*5)
 
 The TSV holds one line per gene: sample, gene, diplotype, LOD, equal diplotypes, unexplained positions and the number of low-coverage positions.

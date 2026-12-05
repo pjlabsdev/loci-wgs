@@ -20,7 +20,7 @@ For the mtDNA the expected but missing polymorphisms (`missing`) and the polymor
 - mtDNA: 252 samples (`data/mt_samples.txt`): the 100 mother-child trios and 52 unrelated samples of all populations.
 - Y: 174 men (`data/y_samples.txt`): the 49 father-son pairs and men with a call in Poznik et al. 2016.
 - Repeats: the 31 loci of the built-in catalog, only the CRAM containers within 1 kb of them fetched (`data/str_regions.tsv`, CRAI reference id and 1-based range; `scripts/fetch_loci.py`). Development: the 100 trios of `data/mother_child_trios.tsv` (299 samples); check: the 100 trios of `data/str_check_trios.tsv` (300 samples, none in a development trio). Sex from the pedigree (`--sex`).
-- Pharmacogenes: 17 of the 20 genes of the PharmCAT allele definitions (left out: CYP2D6, which needs copy numbers, and CFTR and RYR1, fetched but not yet run), the same 599 samples and trios as the repeats; CRAM containers of the gene regions (`data/pgx_regions.tsv`: CRAI reference id, start, end, gene).
+- Pharmacogenes: 17 of the 20 genes of the PharmCAT allele definitions (left out: CFTR and RYR1, fetched but not yet run); CYP2D6 on its own from chr22:42,060,000-42,200,000 (CYP2D6, CYP2D7 and flanks for the copy number), the same 599 samples and trios as the repeats; CRAM containers of the gene regions (`data/pgx_regions.tsv`: CRAI reference id, start, end, gene).
 - Development set: `data/dev.txt` (52 samples). Changes are tuned on it; the rest is the check set and reported separately (column `set`). Neither is unseen: claims for a release need a new, frozen set.
 
 ## Commands
@@ -40,6 +40,8 @@ for s in $(cat validation/data/y_samples.txt); do loci-wgs y kg/ychr/$s.cram tre
 loci-wgs-validate mt out --trios validation/data/mother_child_trios.tsv --dev validation/data/dev.txt --out validation/results/2026-12/mt.tsv
 loci-wgs-validate repeats outs --trios validation/data/mother_child_trios.tsv --check validation/data/str_check_trios.tsv --out validation/results/2026-12/repeats.tsv --per-locus validation/results/2026-12/repeats_loci.tsv
 loci-wgs-validate pgx outp --trios validation/data/mother_child_trios.tsv --check validation/data/str_check_trios.tsv --out validation/results/2026-12/pgx.tsv --per-gene validation/results/2026-12/pgx_genes.tsv
+for s in $(cat validation/data/str_samples.txt); do loci-wgs pgx kg/d6/$s.cram DEFS outd6/$s --ref REF.fa -t 1 --genes CYP2D6; done   # kg/d6: the CYP2D6 line of data/pgx_regions.tsv
+loci-wgs-validate pgx outd6 --trios validation/data/mother_child_trios.tsv --check validation/data/str_check_trios.tsv --out validation/results/2026-12/pgx_cyp2d6.tsv --per-gene /dev/null
 loci-wgs-validate y outy --tree tree.json --positions new_positions.txt --truth validation/data/poznik2016_y.txt --pairs validation/data/father_son.tsv --dev validation/data/dev.txt --out validation/results/2026-12/y.tsv
 ```
 
@@ -51,4 +53,4 @@ Pharmacogenes: `consistent` counts genes whose diplotype the parents can pass on
 
 ## Results
 
-`results/2026-12/`: `mt.tsv`, `y.tsv`, `repeats.tsv` (`repeats_loci.tsv` per locus) and `pgx.tsv` (`pgx_genes.tsv` per gene) of the current version. Proportions carry their 95 % interval after Wilson.
+`results/2026-12/`: `mt.tsv`, `y.tsv`, `repeats.tsv` (`repeats_loci.tsv` per locus) `pgx.tsv` (`pgx_genes.tsv` per gene) and `pgx_cyp2d6.tsv` of the current version. Proportions carry their 95 % interval after Wilson.

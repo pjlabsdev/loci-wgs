@@ -815,10 +815,19 @@ fn split_on() -> bool {
 const SPLIT: &[(&str, usize, usize, &str, &[(usize, usize)])] = &[
     ("TBP", 170561906, 170562017, "(GCA)*ACAACAACA(GCA)*ACAGCAACA(GCA)*", &[(170561906, 170561918), (170561927, 170561951), (170561960, 170562017)]),
     ("FMR1", 147912050, 147912110, "(CGG)*AGG(CGG)*", &[(147912050, 147912080), (147912083, 147912110)]),
+    // ATXN1 at the CAT interruptions of the reference, CTG CTG ATG CTG ATG in the TGC frame, and
+    // ATXN2 at its CAA (GTT in the GCT frame); 1000G 200 trios Mendel-consistent: ATXN1 190 -> 194,
+    // ATXN2 199 -> 200 (LOCI_STR_SPLIT_ATXN=0: as before)
+    ("ATXN1", 16327633, 16327723, "(TGC)*TGATGCTGA(TGC)*", &[(16327633, 16327675), (16327684, 16327723)]),
+    ("ATXN2", 111598949, 111599018, "(GCT)*GTT(GCT)*", &[(111598949, 111598976), (111598979, 111599018)]),
 ];
 
 /// LOCI_STR_SPLIT_FMR1=0 splits TBP only and gives the interval as the sum of the stretches, as
 /// before; 1 also splits FMR1 and keeps the interval of the whole repeat inside the sum's
+fn split_atxn() -> bool {
+    std::env::var("LOCI_STR_SPLIT_ATXN").map(|v| v != "0").unwrap_or(true)
+}
+
 fn split_fmr1() -> bool {
     std::env::var("LOCI_STR_SPLIT_FMR1").map(|v| v != "0").unwrap_or(true)
 }
@@ -827,7 +836,7 @@ fn split_locus(l: &catalog::Locus) -> Option<catalog::Locus> {
     if !split_on() || !pos_model() || l.repeats().count() != 1 {
         return None;
     }
-    let (_, _, _, st, rg) = SPLIT.iter().find(|x| x.0 == l.id && x.1 == l.start && x.2 == l.end && (x.0 == "TBP" || split_fmr1()))?;
+    let (_, _, _, st, rg) = SPLIT.iter().find(|x| x.0 == l.id && x.1 == l.start && x.2 == l.end && match x.0 { "FMR1" => split_fmr1(), "ATXN1" | "ATXN2" => split_atxn(), _ => true })?;
     let regions: Vec<String> = rg.iter().map(|(a, b)| format!("\"{}:{a}-{b}\"", l.contig)).collect();
     let ids: Vec<String> = (1..=rg.len()).map(|i| format!("\"{}_{i}\"", l.id)).collect();
     let text = format!("[{{\"LocusId\":\"{}\",\"LocusStructure\":\"{st}\",\"ReferenceRegion\":[{}],\"VariantId\":[{}]}}]", l.id, regions.join(","), ids.join(","));
@@ -1080,6 +1089,13 @@ mod tests {
         let rc: Vec<usize> = sub.repeats().map(|s| (s.ref_end - s.ref_start) / 3).collect();
         assert_eq!(rc, vec![10, 9]);
         assert_eq!((f.end - f.start) / 3, 20);
+        // ATXN1 at its CAT interruptions: 14 + 13 TGC and 3 in the interruption make 30
+        let a = catalog::parse(catalog::BUILTIN).unwrap().into_iter().find(|l| l.id == "ATXN1").unwrap();
+        let rc: Vec<usize> = split_locus(&a).unwrap().repeats().map(|s| (s.ref_end - s.ref_start) / 3).collect();
+        assert_eq!((rc, (a.end - a.start) / 3), (vec![14, 13], 30));
+        let a = catalog::parse(catalog::BUILTIN).unwrap().into_iter().find(|l| l.id == "ATXN2").unwrap();
+        let rc: Vec<usize> = split_locus(&a).unwrap().repeats().map(|s| (s.ref_end - s.ref_start) / 3).collect();
+        assert_eq!((rc, (a.end - a.start) / 3), (vec![9, 13], 23));
     }
 
     #[test]

@@ -202,6 +202,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_SPLIT_FMR1", "1 (0: only TBP is split and its interval is the sum of the stretches; 1: FMR1 too, and the interval also spans that of the whole repeat)"),
     ("LOCI_STR_SPLIT_ATXN", "1 (0: ATXN1 and ATXN2 are called as one repeat; 1: also as the stretches between their fixed interruptions, added up)"),
     ("LOCI_STR_HET_PRIOR", "1 (0: flat prior over genotypes; 1: Hardy-Weinberg with equal allele frequencies, a heterozygote log10 2 above a homozygote)"),
+    ("LOCI_STR_IRR_PAIRED", "1 (0: every read made only of the unit counts; 1: only those in a proper pair, single-end reads all)"),
     ("LOCI_PGX_PHASE", "unset (0: pharmacogene diplotypes from the reads per position alone, without read pairs)"),
     ("LOCI_PGX_INDEL_ERR", "1 (0: read error 2 % at every position; 1: 6 % at indels whose alleles differ in length)"),
     ("LOCI_PGX_NOVEL", "1 (0: every alt read the pair does not carry costs the read error; 1: a variant no named allele of the pair carries costs at most 5 log10)"),

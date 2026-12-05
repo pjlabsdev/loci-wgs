@@ -182,7 +182,7 @@ struct Evidence {
     read_len: usize,
 }
 
-fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) -> Evidence {
+fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], lone: &[bool]) -> Evidence {
     let nrep = l.repeats().count();
     let mut ev = Evidence { exact: vec![vec![]; nrep], bounds: vec![vec![]; nrep], irr: vec![0; nrep], foreign: vec![vec![]; nrep], flank_reads: 0, read_len: 0 };
     // a single repeat: keep the stretches of spanning and flanking reads to compare them
@@ -195,7 +195,7 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
     // the trimming check of flanking reads cuts whole units of the longest unit
     let umax = units.iter().map(|u| u.len()).max().unwrap_or(1);
     let all_units: Vec<&[u8]> = units.iter().map(|u| u.as_slice()).collect();
-    for seq in reads {
+    for (ri, seq) in reads.iter().enumerate() {
         ev.read_len = ev.read_len.max(seq.len());
         let mut lp = find(seq, la, FLANK_MISMATCHES).map(|p| p + FLANK);
         let mut rp = find(seq, ra, FLANK_MISMATCHES);
@@ -281,6 +281,7 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>]) 
                     }
                 }
             }
+            (None, None) if lone.get(ri).copied().unwrap_or(false) => {}
             (None, None) => {
                 for (k, u) in units.iter().enumerate() {
                     if (align::in_repeat(u, seq) as usize) <= seq.len() / 12 {
@@ -834,6 +835,14 @@ fn het_prior() -> f64 {
     if std::env::var("LOCI_STR_HET_PRIOR").map(|v| v != "0").unwrap_or(true) { 2f64.log10() } else { 0.0 }
 }
 
+/// a read made only of the unit counts only when it lies in a proper pair (its mate placed
+/// nearby): pure repeat reads with the mate elsewhere are placed at this locus by chance
+/// (1000G HG02836 TCF4: 29 such reads, all with the mate on another place, alleles 11/22).
+/// Single-end reads count as before. LOCI_STR_IRR_PAIRED=0: every such read, as before
+fn irr_anchored() -> bool {
+    std::env::var("LOCI_STR_IRR_PAIRED").map(|v| v != "0").unwrap_or(true)
+}
+
 fn split_atxn() -> bool {
     std::env::var("LOCI_STR_SPLIT_ATXN").map(|v| v != "0").unwrap_or(true)
 }
@@ -1000,6 +1009,8 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         names.push(n);
     }
     let mut per: Vec<Vec<Vec<u8>>> = vec![vec![]; loci.len()];
+    let mut lone: Vec<Vec<bool>> = vec![vec![]; loci.len()];
+    let anchored = irr_anchored();
     let mut dropped = 0u64;
     // reads of all loci in one pass; a read goes to every locus window it overlaps
     let rids: Vec<usize> = regions.iter().map(|rg| h.contigs.iter().position(|c| c.name == rg.contig).unwrap_or(usize::MAX)).collect();
@@ -1013,6 +1024,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         for (i, rg) in regions.iter().enumerate() {
             if r.rid == rids[i] && r.pos < rg.end && r.pos + span.max(1) > rg.start {
                 per[i].push(r.seq.to_ascii_uppercase());
+                lone[i].push(anchored && r.flags & 0x1 != 0 && r.flags & 0x2 == 0);
             }
         }
     })
@@ -1026,7 +1038,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         let w = input::fasta_region(o.reference, n, ws, l.end + WINDOW).map_err(|e| ("LO-E017", format!("{}: {e}", o.reference)))?;
         refwins.push((ws, w));
     }
-    let evs: Vec<Evidence> = loci.iter().zip(&refwins).zip(&per).map(|((l, (ws, w)), r)| collect(l, w, *ws, r)).collect();
+    let evs: Vec<Evidence> = loci.iter().zip(&refwins).zip(&per).zip(&lone).map(|(((l, (ws, w)), r), o)| collect(l, w, *ws, r, o)).collect();
     // sex from the depth of the chrX loci against the autosomal ones, unless given
     let (sex, sex_from) = match o.sex {
         Some(s) => (s.to_string(), "given".to_string()),
@@ -1060,7 +1072,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         let dens = if ev.read_len > FLANK { ev.flank_reads as f64 / ploidy as f64 / (ev.read_len - FLANK) as f64 } else { 0.0 };
         let mut variants = call_variants(l, ev, ploidy, dens);
         if let Some(sub) = split_locus(l) {
-            split_call(l, &sub, &collect(&sub, &refwins[li].1, refwins[li].0, &per[li]), ploidy, dens, &mut variants);
+            split_call(l, &sub, &collect(&sub, &refwins[li].1, refwins[li].0, &per[li], &lone[li]), ploidy, dens, &mut variants);
         }
         out.push(LocusCall { id: l.id.clone(), contig: l.contig.clone(), start: l.start, end: l.end, ploidy, flank_depth: ev.flank_reads, variants });
     }
@@ -1071,6 +1083,20 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeat_read_with_its_mate_elsewhere_is_left_out() {
+        let l = catalog::parse(r#"[{"LocusId":"T","LocusStructure":"(CAG)*","ReferenceRegion":"1:1000-1030"}]"#).unwrap().pop().unwrap();
+        let flank = |seed: u64| -> Vec<u8> { let mut x = seed; (0..100).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); b"ACGT"[(x >> 33) as usize % 4] }).collect() };
+        let mut refwin = flank(1);
+        refwin.extend(b"CAG".repeat(10));
+        refwin.extend(flank(2));
+        let read = b"CAG".repeat(50);
+        let reads = vec![read.clone(), read];
+        // one in a proper pair, one whose mate lies elsewhere
+        assert_eq!(collect(&l, &refwin, 900, &reads, &[false, true]).irr, vec![1]);
+        assert_eq!(collect(&l, &refwin, 900, &reads, &[]).irr, vec![2]);
+    }
 
     #[test]
     fn close_call_is_not_pulled_to_the_homozygote() {

@@ -10,9 +10,20 @@ use noodles_core::{position::SequenceIndex, region::Interval};
 
 /// A FASTA record sequence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Sequence(Vec<u8>);
+pub struct Sequence(Vec<u8>, usize);
 
 impl Sequence {
+    /// A stretch of a longer sequence: `buf` holds the bases from the 0-based position `offset`
+    /// on (loci-wgs: noodles-cram reads such a stretch at its place, see vendor/README.md).
+    pub fn with_offset(buf: Vec<u8>, offset: usize) -> Self {
+        Self(buf, offset)
+    }
+
+    /// The 0-based position of the first base held (0 for a whole sequence).
+    pub fn offset(&self) -> usize {
+        self.1
+    }
+
     /// Returns the length of the sequence.
     ///
     /// # Examples
@@ -145,7 +156,7 @@ impl AsRef<[u8]> for Sequence {
 
 impl From<Vec<u8>> for Sequence {
     fn from(buf: Vec<u8>) -> Self {
-        Self(buf)
+        Self(buf, 0)
     }
 }
 

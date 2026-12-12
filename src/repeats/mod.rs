@@ -815,7 +815,10 @@ fn split_on() -> bool {
 /// of the reference: (CGG)n AGG (CGG)n (1000G 200 trios: FMR1 175 -> 180 Mendel-exact; alleles
 /// with a second AGG put it in a stretch as a mismatch, or their sum leaves the interval of the
 /// whole repeat and the whole call stays)
-const SPLIT: &[(&str, usize, usize, &str, &[(usize, usize)])] = &[
+/// locus, repeat start and end, structure, stretches
+type Split = (&'static str, usize, usize, &'static str, &'static [(usize, usize)]);
+
+const SPLIT: &[Split] = &[
     ("TBP", 170561906, 170562017, "(GCA)*ACAACAACA(GCA)*ACAGCAACA(GCA)*", &[(170561906, 170561918), (170561927, 170561951), (170561960, 170562017)]),
     ("FMR1", 147912050, 147912110, "(CGG)*AGG(CGG)*", &[(147912050, 147912080), (147912083, 147912110)]),
     // ATXN1 at the CAT interruptions of the reference, CTG CTG ATG CTG ATG in the TGC frame, and

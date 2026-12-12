@@ -33,3 +33,4 @@ opt-level = 3
 # returns instead of a copy (vendor/README.md)
 [patch.crates-io]
 noodles-fasta = { path = "vendor/noodles-fasta" }
+noodles-cram = { path = "vendor/noodles-cram" }

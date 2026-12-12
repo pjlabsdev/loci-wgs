@@ -24,7 +24,7 @@ fn every_tool_answers() {
     assert_eq!(init["result"]["serverInfo"]["name"], "loci-wgs");
     let tools = call("tools/list", json!({}));
     let names: Vec<String> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/mcp.md")).unwrap();
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/mcp.md")).unwrap().replace("\r\n", "\n");
     for n in &names {
         assert!(doc.contains(&format!("## {n}\n")), "{n} missing in docs/mcp.md");
     }

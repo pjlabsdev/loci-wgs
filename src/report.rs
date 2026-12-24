@@ -128,6 +128,7 @@ const MSG: &[(&str, &str, &str)] = &[
     ("rfc1-carrier", "CANVAS ist rezessiv: Neben einem unauffälligen Allel bedeutet der Fund Anlageträger (etwa 4 bis 9 von 100 Menschen).", "CANVAS is recessive: beside an inconspicuous allele the finding means carrier (about 4 to 9 of 100 people)."),
     ("rfc1-aaagg", "CANVAS ist rezessiv. AAAGG daneben gilt als harmlos, außer ab etwa 500 Kopien; diese Länge zeigen kurze Reads nicht.", "CANVAS is recessive. AAAGG beside it counts as harmless unless it has about 500 copies or more, a length short reads do not show."),
     ("rfc1-both", "Tragen beide Allele die Folge und sind sie lang (ab etwa 250 Kopien), passt das zu CANVAS (rezessive Ataxie). Die Länge zeigen kurze Reads nicht.", "If both alleles carry the unit and are long (from about 250 copies), this fits CANVAS (recessive ataxia). Short reads do not show the length."),
+    ("rep-reduced", "Unter { $full } Kopien erkranken nicht alle Träger", "below { $full } copies not every carrier falls ill"),
     ("rep-atxn1", "Mit CAT-Unterbrechung im Repeat sind 36 bis 44 Kopien normal, ohne sie ab 39 krankhaft; loci-wgs meldet die Unterbrechung nicht.", "With a CAT interruption in the repeat 36 to 44 copies are normal, without it 39 and more are pathogenic; loci-wgs does not report the interruption."),
     ("rep-recessive", "Rezessiv: ein einzelnes verlängertes Allel bedeutet Anlageträger.", "Recessive: a single expanded allele means carrier."),
     ("pgx-diplotype", "{ $gene } { $diplotype }: { $phenotype }", "{ $gene } { $diplotype }: { $phenotype }"),
@@ -300,14 +301,14 @@ fn copies(g: &Value) -> String {
     list(g).iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" / ")
 }
 
-fn interval(ci: &Value) -> String {
-    list(ci).iter().map(|c| if c[0] == c[1] { c[0].to_string() } else { format!("{}–{}", c[0], c[1]) }).collect::<Vec<_>>().join(" / ")
+fn interval(v: &Value) -> String {
+    list(&v["ci"]).iter().enumerate().map(|(i, c)| if v["open_end"][i] == true { format!("≥{}", c[0]) } else if c[0] == c[1] { c[0].to_string() } else { format!("{}–{}", c[0], c[1]) }).collect::<Vec<_>>().join(" / ")
 }
 
 /// the class of a repeat: that of its allele furthest up; None without a complete interval
 fn class_of(r: &Range, v: &Value) -> Option<(Class, usize)> {
     let g = list(&v["genotype"]);
-    let ci: Vec<[u32; 2]> = list(&v["ci"]).iter().filter_map(|c| Some([c[0].as_u64()? as u32, c[1].as_u64()? as u32])).collect();
+    let ci: Vec<[u32; 2]> = list(&v["ci"]).iter().enumerate().filter_map(|(i, c)| Some([c[0].as_u64()? as u32, if v["open_end"][i] == true { u32::MAX } else { c[1].as_u64()? as u32 }])).collect();
     if g.is_empty() || ci.len() != g.len() {
         return None;
     }
@@ -402,7 +403,7 @@ fn repeats(o: &mut Parts, r: &Value, file: &str) {
                 (_, _, Some((Class::Open, _))) => "class-open",
                 (_, _, Some((Class::Expanded, _))) => "class-expanded",
             };
-            rows.push(json!([id, v["unit"], copies(&v["genotype"]), interval(&v["ci"]), range.map(|x| x.normal_max), range.map(|x| x.disease_min), k(word),
+            rows.push(json!([id, v["unit"], copies(&v["genotype"]), interval(v), range.map(|x| x.normal_max), range.map(|x| x.disease_min), k(word),
                 format!("{} / {} / {}", v["reads"]["spanning"], v["reads"]["flanking"], v["reads"]["in_repeat"]), repeat_check(&id).map(|x| format!("{:.1} %", x * 100.0))]));
             if v["motifs"].is_object() {
                 o.findings.push(rfc1(v, json!({"file": file, "path": format!("loci[{li}].variants[{vi}]")})));
@@ -424,11 +425,15 @@ fn repeats(o: &mut Parts, r: &Value, file: &str) {
             };
             let mut f = json!({"id": format!("repeat-{id}"),
                 "text": tx(key, json!({"gene": id, "copies": copies(&v["genotype"]), "normal": x.normal_max, "limit": x.disease_min, "disease": k(&format!("disease-{id}"))})),
-                "certainty": {"level": if c == Class::Open { "none" } else { "partial" }, "text": tx("rep-interval", json!({"interval": interval(&v["ci"])}))}, "source": src});
+                "certainty": {"level": if c == Class::Open { "none" } else { "partial" }, "text": tx("rep-interval", json!({"interval": interval(v)}))}, "source": src});
             if c == Class::Expanded || c == Class::Open {
                 let mut m = json!({"text": k("rep-confirm")});
                 if x.inheritance == "AR" && up < 2 {
                     m["text"] = tx("two", json!({"a": k("rep-recessive"), "b": k("rep-confirm")}));
+                }
+                let long = list(&v["genotype"]).iter().filter_map(Value::as_u64).max().unwrap_or(0) as u32;
+                if let Some(full) = x.full_min.filter(|&n| c == Class::Expanded && long < n) {
+                    m["text"] = tx("two", json!({"a": tx("rep-reduced", json!({"full": full})), "b": m["text"]}));
                 }
                 f["meaning"] = m;
             }

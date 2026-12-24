@@ -62,6 +62,7 @@ Schema `genome.loci-wgs.repeats.v1`: catalog, sex (`male`, `female`, or `unknown
 - `spanning_copies` and `flanking_copies`: copies per read (flanking reads give lower bounds)
 - `lod`: log10 likelihood of the genotype over the next best
 - `ci`: per allele the copies within 95 % (0.83 log10 units) of the best, the other allele kept; wide for alleles seen only in flanking reads (not written with `LOCI_STR_POS=0`)
+- `open_end` (only when it applies to an allele): per allele `true` when its interval reaches lengths no read can span; the interval then has no upper end, whatever the second number in `ci` says
 
 The TSV holds one line per repeat: sample, locus, variant, unit, reference copies, genotype, evidence and the three read counts.
 

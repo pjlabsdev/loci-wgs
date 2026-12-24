@@ -366,7 +366,7 @@ fn fig_repeats(r: &Value, de: bool) -> String {
         for v in list(&l["variants"]) {
             let g: Vec<f64> = list(&v["genotype"]).iter().map(num).collect();
             let ci: Vec<Value> = list(&v["ci"]);
-            let al: Vec<(f64, f64, f64)> = g.iter().enumerate().map(|(i, &a)| ci.get(i).map(|c| (a, num(&c[0]), num(&c[1]))).unwrap_or((a, a, a))).collect();
+            let al: Vec<(f64, f64, f64)> = g.iter().enumerate().map(|(i, &a)| ci.get(i).map(|c| (a, num(&c[0]), if v["open_end"][i] == true { f64::INFINITY } else { num(&c[1]) })).unwrap_or((a, a, a))).collect();
             let label = format!("{} ({})", val(&v["id"]), val(&v["unit"]));
             rows.push((label, num(&v["reference_copies"]), al, list(&v["genotype"]).iter().map(val).collect::<Vec<_>>().join(" / ")));
         }
@@ -376,7 +376,7 @@ fn fig_repeats(r: &Value, de: bool) -> String {
     let top = 10.0;
     let bottom = top + rh * rows.len() as f64;
     let h = bottom + 44.0;
-    let max = nice_top(rows.iter().flat_map(|r| std::iter::once(r.1).chain(r.2.iter().map(|a| a.2))).fold(10.0, f64::max));
+    let max = nice_top(rows.iter().flat_map(|r| std::iter::once(r.1).chain(r.2.iter().map(|a| if a.2.is_finite() { a.2 } else { a.1.max(a.0) }))).fold(10.0, f64::max));
     // square-root axis: most repeats have 5-40 copies, expansions hundreds
     let x = |v: f64| l + (v.clamp(0.0, max) / max).sqrt() * pw;
     let mut s = format!("<svg viewBox=\"0 0 {w} {h:.0}\" width=\"{w}\" role=\"img\" aria-label=\"{}\">", t("Repeat-Längen je Allel", "Repeat lengths per allele"));
@@ -397,7 +397,7 @@ fn fig_repeats(r: &Value, de: bool) -> String {
             if hi > lo {
                 s.push_str(&format!("<line class=\"ci\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>", x(*lo), yy + dy, x(*hi), yy + dy));
             }
-            s.push_str(&format!("<line class=\"vp\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"><title>{}: {a:.0} ({lo:.0}-{hi:.0})</title></line>", x(*a), yy - 6.0, x(*a), yy + 6.0, esc(label)));
+            s.push_str(&format!("<line class=\"vp\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"><title>{}: {a:.0} ({})</title></line>", x(*a), yy - 6.0, x(*a), yy + 6.0, esc(label), if hi.is_finite() { format!("{lo:.0}-{hi:.0}") } else { format!("≥{lo:.0}") }));
         }
         s.push_str(&format!("<text class=\"vl\" x=\"{:.1}\" y=\"{:.1}\">{}</text>", l + pw + 12.0, yy + 4.0, esc(gt)));
     }
@@ -861,7 +861,7 @@ fn details_tab(d: &Data, de: bool) -> String {
         let mut reads = vec![];
         for l in list(&r["loci"]) {
             for v in list(&l["variants"]) {
-                let ci = list(&v["ci"]).iter().map(|c| format!("{}-{}", val(&c[0]), val(&c[1]))).collect::<Vec<_>>().join(" / ");
+                let ci = list(&v["ci"]).iter().enumerate().map(|(i, c)| if v["open_end"][i] == true { format!("≥{}", val(&c[0])) } else { format!("{}-{}", val(&c[0]), val(&c[1])) }).collect::<Vec<_>>().join(" / ");
                 rows.push(vec![
                     esc(&val(&v["id"])),
                     esc(&format!("{}:{}", val(&l["contig"]), val(&l["start"]))),

@@ -32,7 +32,7 @@ Sources: YFull tree; Ralf A. et al. (2018) Yleaf.
 
 ## Repeats: ExpansionHunter variant catalog
 
-Built in (`src/repeats/catalog_grch38.json`, the GRCh38 catalog of ExpansionHunter, Apache License 2.0, Illumina). Another catalog in the same JSON format can be given with `--catalog`. The normal and disease ranges of 28 loci (`src/repeats/ranges.tsv`) come from the variant catalog of the Broad Institute (str-analysis, commit f00a0aa4, with its references to STRchive, GeneReviews and gnomAD); for ATXN1 the normal range ends at 35 and the disease range starts at 45, because CAT interruptions, which loci-wgs does not report, decide in between. RFC1, NIPA1 and NOTCH2NL have no range here and are not assessed. Source: Dolzhenko E. et al. (2019) ExpansionHunter.
+Built in (`src/repeats/catalog_grch38.json`, the GRCh38 catalog of ExpansionHunter, Apache License 2.0, Illumina). Another catalog in the same JSON format can be given with `--catalog`. The normal and disease ranges of 28 loci (`src/repeats/ranges.tsv`) come from the variant catalog of the Broad Institute (str-analysis, commit f00a0aa4, with its references to STRchive, GeneReviews and gnomAD). For ATXN2, ATXN7, ATXN10, TBP, AR, PHOX2B, PPP2R2B and CACNA1A the disease range starts lower than there, at the lowest length reported in patients (sources in the file); for ATXN1 the normal range ends at 35 and the disease range starts at 45, because CAT interruptions, which loci-wgs does not report, decide in between. RFC1, NIPA1 and NOTCH2NL have no range here and are not assessed. Source: Dolzhenko E. et al. (2019) ExpansionHunter.
 
 ## Pharmacogenes: PharmCAT allele definitions
 

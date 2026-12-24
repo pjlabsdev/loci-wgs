@@ -72,6 +72,13 @@ pub struct VariantCall {
     /// per allele the copies within 0.83 log10 units (95 %) of the best, the other allele kept
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci: Option<Vec<[u32; 2]>>,
+    /// per allele whether its interval has no upper end: it reaches lengths no read can span, and
+    /// from there on the reads look alike however long the allele is
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_end: Option<Vec<bool>>,
+    /// longest allele a read of this sample can span
+    #[serde(skip)]
+    pub span_max: u32,
     /// the interval before a lost allele is allowed for (LOST_ALLELE_READS)
     #[serde(skip)]
     pub call_ci: Vec<[u32; 2]>,
@@ -607,6 +614,8 @@ fn genotype(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32
         lod,
         ci: None,
         call_ci: vec![],
+        open_end: None,
+        span_max: 0,
     }
 }
 
@@ -695,6 +704,23 @@ const LOST_ALLELE_SHARE: f64 = 0.9;
 
 fn lost_allele() -> bool {
     std::env::var("LOCI_STR_LOST_ALLELE").map(|v| v != "0").unwrap_or(true)
+}
+
+/// split repeats whose interval ends where that of the whole repeat does, if that is lower: the
+/// upper ends of the stretches add up to far more than any read allows (HG002 TBP 36/37, as in
+/// the assembly: 67 and 68). 1000G, 200 trios: TBP 1 family out of the interval as before, the
+/// disease range open in 101 instead of 322 of 599 samples. Not for ATXN1 and FMR1, where 1 and
+/// 2 more families fall out. LOCI_STR_SPLIT_UPPER=0: the higher end, as before
+fn split_upper(id: &str) -> bool {
+    matches!(id, "TBP" | "ATXN2") && std::env::var("LOCI_STR_SPLIT_UPPER").map(|v| v != "0").unwrap_or(true)
+}
+
+/// an interval that reaches lengths no read can span has no upper end. The number of reads inside
+/// the repeat, which should tell the length there, runs low: the aligner puts many of them
+/// elsewhere (HG002 RFC1: 115 AAAAG in the assembly, 14 such reads, interval 47-90).
+/// LOCI_STR_OPEN_END=0: not marked, the number counts as the end, as before
+fn open_end() -> bool {
+    std::env::var("LOCI_STR_OPEN_END").map(|v| v != "0").unwrap_or(true)
 }
 
 /// LOCI_STR_CI_ALL=0 takes the 95 % interval only over the allowed lengths, as before
@@ -1013,6 +1039,8 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
         lod,
         ci: Some(ci),
         call_ci,
+        open_end: None,
+        span_max: (r.saturating_sub(FLANK + PARTIAL) / u) as u32,
     }
 }
 
@@ -1247,7 +1275,10 @@ fn split_call(l: &catalog::Locus, sub: &catalog::Locus, ev: &Evidence, ploidy: u
     // where the whole repeat is not (1000G FMR1, 200 trios: allele in the interval 3751 -> 3749
     // on the development set with the sum alone, 3752 with both)
     let ci = match (&v.ci, split_fmr1()) {
-        (Some(w), true) if w.len() == ci.len() => ci.iter().zip(w).map(|(c, w)| [c[0].min(w[0]), c[1].max(w[1])]).collect(),
+        (Some(w), true) if w.len() == ci.len() => {
+            let upper = split_upper(&v.id);
+            ci.iter().zip(w).zip(&g).map(|((c, w), &g)| [c[0].min(w[0]), if upper { c[1].min(w[1]).max(g) } else { c[1].max(w[1]) }]).collect()
+        }
         _ => ci,
     };
     v.genotype = g;
@@ -1441,6 +1472,12 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         let mut variants = call_variants(l, ev, ploidy, dens);
         if let Some(sub) = split_locus(l) {
             split_call(l, &sub, &collect(&sub, &refwins[li].1, refwins[li].0, &per[li], &lone[li]), ploidy, dens, &mut variants);
+        }
+        if open_end() {
+            for v in &mut variants {
+                let top = v.span_max;
+                v.open_end = v.ci.as_ref().map(|c| c.iter().map(|x| x[1] > top).collect::<Vec<_>>()).filter(|o| o.contains(&true));
+            }
         }
         if l.id == "RFC1" && variants.len() == 1 && motif_on() {
             variants[0].motifs = Some(motifs(&per[li]));
@@ -1698,6 +1735,16 @@ mod tests {
         assert_eq!(v.ci.as_ref(), Some(&v.call_ci));
         let v = call(8, 4.0 / 98.0);
         assert_eq!(v.ci.as_ref(), Some(&v.call_ci));
+    }
+
+    #[test]
+    fn an_interval_past_the_longest_spannable_allele_has_no_upper_end() {
+        // HG002 RFC1: 12 and 115 AAAAG in the assembly, 14 reads inside the repeat
+        let bounds: Vec<u32> = (2..=24).collect();
+        let v = genotype_pos("RFC1", b"AAAAG", 11, &[12; 8], &bounds, &[], 14, 2, 150, 0, 0.15);
+        assert_eq!(v.span_max, 24);
+        let c = v.ci.unwrap();
+        assert!(c[0][1] <= 24 && c[1][1] > 24, "{c:?}");
     }
 
     #[test]

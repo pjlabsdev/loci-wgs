@@ -13,12 +13,15 @@ pub struct Range {
     pub inheritance: &'static str,
     pub disease_en: &'static str,
     pub disease_de: &'static str,
+    /// where shorter lengths of the disease range do not make every carrier ill: the length from
+    /// which nearly all fall ill
+    pub full_min: Option<u32>,
 }
 
 pub fn ranges() -> Vec<Range> {
     TSV.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).filter_map(|l| {
         let f: Vec<&'static str> = l.split('\t').collect();
-        Some(Range { id: f.first()?, normal_max: f.get(1)?.parse().ok()?, disease_min: f.get(2)?.parse().ok()?, inheritance: f.get(3)?, disease_en: f.get(4)?, disease_de: f.get(5)? })
+        Some(Range { id: f.first()?, normal_max: f.get(1)?.parse().ok()?, disease_min: f.get(2)?.parse().ok()?, inheritance: f.get(3)?, disease_en: f.get(4)?, disease_de: f.get(5)?, full_min: f.get(6).and_then(|x| x.parse().ok()) })
     }).collect()
 }
 
@@ -63,6 +66,13 @@ mod tests {
         assert_eq!(h.class([26, 28]), Class::Between);
         assert_eq!(h.class([30, 40]), Class::Open);
         assert_eq!(h.class([36, 60]), Class::Expanded);
+        // lengths seen in patients are never called below the disease range (ATXN2 33, TBP 41)
+        let a = r.iter().find(|x| x.id == "ATXN2").unwrap();
+        assert_eq!((a.class([30, 30]), a.class([33, 33])), (Class::Normal, Class::Expanded));
+        let t = r.iter().find(|x| x.id == "TBP").unwrap();
+        assert_eq!((t.class([41, 41]), t.full_min), (Class::Expanded, Some(49)));
+        // no upper end
+        assert_eq!(a.class([22, u32::MAX]), Class::Open);
     }
 
     #[test]

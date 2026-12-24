@@ -194,6 +194,8 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_CI_ALL", "1 (0: the 95 % interval of a repeat allele only over the lengths allowed for the call)"),
     ("LOCI_STR_STUTTER", "1 (0: the same stutter for every repeat instead of the rates measured per repeat)"),
     ("LOCI_STR_FOREIGN", "1 (0: flanking reads count alike whatever their sequence; 1: at a single repeat, flanking reads that fit no spanning read come from an allele no read spans)"),
+    ("LOCI_STR_SPLIT_UPPER", "1 (0: the interval of TBP and ATXN2 reaches up to the sum of the upper ends of their stretches)"),
+    ("LOCI_STR_OPEN_END", "1 (0: an interval that reaches lengths no read can span is not marked as open)"),
     ("LOCI_STR_LOST_ALLELE", "1 (0: the other allele stays open up to 4 spanning reads; 1: up to 7)"),
     ("LOCI_STR_FEW_SPAN", "1 (0: the 95 % interval threshold is 0.83 log10 for every call; 1: a homozygous call from n <= 4 spanning reads adds n log10 2 for the other allele)"),
     ("LOCI_STR_TIE_ORDER", "1 (0: a stretch read backwards prefers copies in the later repeats on a tie; 1: in the earlier, as reads read forwards)"),

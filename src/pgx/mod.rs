@@ -71,6 +71,24 @@ fn allele_counts(gene: &str) -> HashMap<&'static str, f64> {
     }).collect()
 }
 
+/// LOCI_PGX_ODDS=0: no `equal_odds`, as before
+fn odds_on() -> bool {
+    std::env::var("LOCI_PGX_ODDS").map(|v| v != "0").unwrap_or(true)
+}
+
+/// how many times more often the call is expected than each of its equals, from the allele counts
+/// (two different alleles have two ways to be inherited); no odds when a diplotype carries copies
+/// or hybrids, which the counts do not hold
+fn equal_odds(gene: &str, call: &[String; 2], equal: &[[String; 2]]) -> Vec<f64> {
+    let n = allele_counts(gene);
+    let plain = |d: &[String; 2]| d.iter().all(|a| !a.contains(['x', '+']));
+    if n.is_empty() || !plain(call) || !equal.iter().all(plain) {
+        return vec![];
+    }
+    let f = |d: &[String; 2]| d.iter().map(|a| n.get(a.as_str()).copied().unwrap_or(0.0) + 0.5).product::<f64>() * if d[0] == d[1] { 1.0 } else { 2.0 };
+    equal.iter().map(|e| (f(call) / f(e) * 10.0).round() / 10.0).collect()
+}
+
 /// rate at which a CYP2D6 read shows the CYP2D7 base at a position where the genes differ without
 /// the sample carrying it there: reads of CYP2D7 and of hybrids (*68, *36) land on CYP2D6 with
 /// mapping quality 10 or more (1000G NA12400, *4 with *68, 5 copies: 17 of 71 reads with the
@@ -197,6 +215,9 @@ pub struct GeneCall {
     /// diplotypes that explain the reads as well (phase unknown, or alleles that differ only at
     /// positions without reads)
     pub equal: Vec<[String; 2]>,
+    /// per equal diplotype how many times more often the call is expected from the allele counts
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub equal_odds: Vec<f64>,
     pub alternatives: Vec<Alternative>,
     /// positions whose reads the diplotype does not explain (a variant no named allele has)
     pub unexplained: Vec<String>,
@@ -645,6 +666,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         diplotype,
         lod,
         equal,
+        equal_odds: vec![],
         alternatives,
         unexplained,
         low_coverage: low,
@@ -848,6 +870,9 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
             }
         }
         c.copy_number = cn;
+        if prior() && odds_on() && !c.combination && !c.equal.is_empty() {
+            c.equal_odds = equal_odds(&g.name, &c.diplotype, &c.equal);
+        }
         runlog::trace(&g.name, "diplotype", json!({"diplotype": c.diplotype, "lod": c.lod, "equal": c.equal, "unexplained": c.unexplained}));
         if !c.equal.is_empty() {
             runlog::decision("pgx_call", &g.name, &c.diplotype.join("/"), "diplotypes that explain the reads equally: the one with more defined positions", json!({"equal": c.equal}));
@@ -991,6 +1016,16 @@ mod tests {
         assert!(gl[0][1] > gl[0][0] + 5.0);
         assert_eq!(cyp2d6::d7_base(42127526), Some(b'T'));
         assert_eq!(cyp2d6::d7_base(42128945), None);
+    }
+
+    #[test]
+    fn equals_carry_their_odds() {
+        let d = |a: &str, b: &str| [a.to_string(), b.to_string()];
+        // *4 and *9 are rare: *1/*6 is hundreds of times more common
+        let o = equal_odds("CYP2B6", &d("*1", "*6"), &[d("*4", "*9"), d("*1", "*1")]);
+        assert!(o[0] > 100.0 && o[1] < 10.0, "{o:?}");
+        assert!(equal_odds("CYP2D6", &d("*1", "*2x2"), &[d("*4", "*9")]).is_empty());
+        assert!(equal_odds("NONE", &d("*1", "*2"), &[d("*4", "*9")]).is_empty());
     }
 
     #[test]

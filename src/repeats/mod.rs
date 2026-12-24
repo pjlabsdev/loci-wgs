@@ -54,6 +54,9 @@ pub struct VariantCall {
     pub reference_copies: u32,
     /// copies per allele, shorter first; empty without reads
     pub genotype: Vec<u32>,
+    /// RFC1: reads per five-base unit they repeat, with at least MOTIF_READS reads each
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motifs: Option<BTreeMap<String, u32>>,
     /// where the longer allele comes from: spanning, flanking (longer than the spanning reads
     /// show, only a lower bound), in_repeat (longer than a read, estimated from the depth)
     pub evidence: String,
@@ -188,7 +191,101 @@ struct Evidence {
     read_len: usize,
 }
 
+/// units of RFC1 read as such: the disease (CANVAS, recessive) depends on the unit, not on the
+/// length alone. PATHOGENIC after Dominik et al. 2023 (Brain 146:5060); AAAGG only when very long
+pub const RFC1_UNITS: [&str; 10] = ["AAAAG", "AAAGG", "AAGAG", "ACGGG", "AAAAC", "AAGGG", "ACAGG", "AGGGC", "AAGGC", "AGAGG"];
+pub const RFC1_PATHOGENIC: [&str; 5] = ["AAGGG", "ACAGG", "AGGGC", "AAGGC", "AGAGG"];
+/// units in a row that show the unit of a read
+const MOTIF_RUN: usize = 5;
+/// reads a unit needs: single reads come from errors
+const MOTIF_READS: u32 = 2;
+
+/// LOCI_STR_MOTIF=0: RFC1 by its length only, as before
+fn motif_on() -> bool {
+    std::env::var("LOCI_STR_MOTIF").map(|v| v != "0").unwrap_or(true)
+}
+
+/// the unit a read repeats most often in a row, in any phase and on either strand
+fn motif_of(seq: &[u8]) -> Option<&'static str> {
+    let k = 5;
+    let mut best = (MOTIF_RUN - 1, None);
+    let mut i = 0;
+    while i + k * MOTIF_RUN <= seq.len() {
+        // bases from i that repeat what stands one unit before
+        let run = seq[i + k..].iter().zip(&seq[i..]).take_while(|(a, b)| a == b).count();
+        let n = run / k + 1;
+        if n > best.0 {
+            let u = &seq[i..i + k];
+            let turned = |x: &[u8]| (0..k).any(|r| (0..k).all(|j| x[(r + j) % k] == u[j]));
+            let hit = RFC1_UNITS.iter().find(|m| turned(m.as_bytes()) || turned(&revcomp(m.as_bytes())));
+            if hit.is_some() {
+                best = (n, hit.copied());
+            }
+        }
+        i += if n >= MOTIF_RUN { run + 1 } else { 1 };
+    }
+    best.1
+}
+
+fn motifs(reads: &[Vec<u8>]) -> BTreeMap<String, u32> {
+    let mut m = BTreeMap::new();
+    for u in reads.iter().filter_map(|r| motif_of(r)) {
+        *m.entry(u.to_string()).or_insert(0) += 1;
+    }
+    m.retain(|_, n| *n >= MOTIF_READS);
+    m
+}
+
+/// known haplotypes with an interruption the reference does not have: locus, the bases as read,
+/// the same bases without it. ATXN7: (GCA)4 GCC CCA (GCA)n in a tenth of the samples of 1000
+/// Genomes, and (GCA)n GCC (GCA)5 in a few. The GCC after the GCA in the catalog took the
+/// interruption for the end of the repeat: part of the reads counted 2 copies, part 10
+const INTERRUPTED: &[(&str, &[u8], &[u8])] = &[("ATXN7", b"GCAGCCCCAGCA", b"GCAGCAGCAGCA"), ("ATXN7", b"GCAGCCGCAGCA", b"GCAGCAGCAGCA")];
+/// reads that must show the interruption before reads that end inside it are cut there
+const INTERRUPTED_READS: usize = 3;
+
+/// LOCI_STR_INTERRUPTED=0: such an interruption counts as mismatches, as before
+fn interrupted_on() -> bool {
+    std::env::var("LOCI_STR_INTERRUPTED").map(|v| v != "0").unwrap_or(true)
+}
+
+/// the reads with a known interruption written as the unit (same length, so the copies are those
+/// of the whole repeat with it); reads that end inside it are cut before it. None: nothing to do
+fn uninterrupted(id: &str, reads: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    let mut out: Option<Vec<Vec<u8>>> = None;
+    for (_, from, to) in INTERRUPTED.iter().filter(|x| x.0 == id && interrupted_on()) {
+        let next = without(out.as_deref().unwrap_or(reads), from, to);
+        out = next.or(out);
+    }
+    out
+}
+
+fn without(reads: &[Vec<u8>], from: &[u8], to: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let at = |r: &[u8]| r.windows(from.len()).position(|w| w == from);
+    if reads.iter().filter(|r| at(r).is_some()).count() < INTERRUPTED_READS {
+        return None;
+    }
+    // bases both share at either end tell nothing
+    let head = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    let tail = from.iter().rev().zip(to.iter().rev()).take_while(|(a, b)| a == b).count();
+    Some(reads.iter().map(|r| {
+        let mut r = r.clone();
+        while let Some(i) = at(&r) {
+            r[i..i + to.len()].copy_from_slice(to);
+        }
+        if let Some(k) = (head + 1..from.len()).rev().find(|&k| r.ends_with(&from[..k])) {
+            r.truncate(r.len() - (k - head));
+        }
+        if let Some(k) = (tail + 1..from.len()).rev().find(|&k| r.starts_with(&from[from.len() - k..])) {
+            r.drain(..k - tail);
+        }
+        r
+    }).collect())
+}
+
 fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], lone: &[bool]) -> Evidence {
+    let whole = uninterrupted(&l.id, reads);
+    let reads = whole.as_deref().unwrap_or(reads);
     let nrep = l.repeats().count();
     let mut ev = Evidence { exact: vec![vec![]; nrep], bounds: vec![vec![]; nrep], irr: vec![0; nrep], foreign: vec![vec![]; nrep], flank_reads: 0, read_len: 0 };
     // a single repeat: keep the stretches of spanning and flanking reads to compare them
@@ -501,6 +598,7 @@ fn genotype(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32
         evidence,
         support,
         reads: ReadsUsed { spanning: exact.len() as u32, flanking: bounds.len() as u32, in_repeat: irr, foreign: 0 },
+        motifs: None,
         spanning_copies: sp,
         flanking_copies: fl,
         lod,
@@ -879,6 +977,7 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
         evidence: evidence.into(),
         support,
         reads: ReadsUsed { spanning: exact.len() as u32, flanking: (bounds.len() + foreign.len()) as u32, in_repeat: irr, foreign: foreign.len() as u32 },
+        motifs: None,
         spanning_copies: sp,
         flanking_copies: fl,
         lod,
@@ -1311,6 +1410,9 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         if let Some(sub) = split_locus(l) {
             split_call(l, &sub, &collect(&sub, &refwins[li].1, refwins[li].0, &per[li], &lone[li]), ploidy, dens, &mut variants);
         }
+        if l.id == "RFC1" && variants.len() == 1 && motif_on() {
+            variants[0].motifs = Some(motifs(&per[li]));
+        }
         out.push(LocusCall { id: l.id.clone(), contig: l.contig.clone(), start: l.start, end: l.end, ploidy, flank_depth: ev.flank_reads, variants });
     }
     step.end(json!({"loci": out.len(), "without_reads": out.iter().filter(|l| l.variants.iter().all(|v| v.genotype.is_empty())).count()}));
@@ -1320,6 +1422,40 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_unit_of_an_rfc1_read() {
+        let r = |u: &str, n: usize| format!("TCAGG{}TTGCA", u.repeat(n)).into_bytes();
+        assert_eq!(motif_of(&r("AAAAG", 11)), Some("AAAAG"));
+        assert_eq!(motif_of(&r("AAGGG", 8)), Some("AAGGG"));
+        // the other strand, and a phase of its own
+        assert_eq!(motif_of(&r("CCCTT", 8)), Some("AAGGG"));
+        assert_eq!(motif_of(&r("GGCAG", 8)), Some("AGGGC"));
+        assert_eq!(motif_of(&r("GGACA", 8)), Some("ACAGG"));
+        assert_eq!(motif_of(&r("AAGGG", 4)), None);
+        assert_eq!(motif_of(&b"A".repeat(60)), None);
+        // one read is not enough
+        let m = motifs(&[r("AAAAG", 11), r("AAAAG", 9), r("AAGGG", 8)]);
+        assert_eq!(m.into_iter().collect::<Vec<_>>(), [("AAAAG".to_string(), 2)]);
+    }
+
+    #[test]
+    fn an_interruption_counts_as_the_unit() {
+        // ATXN7 of 1000G HG01956: (GCA)4 GCC CCA (GCA)5 GCC, read whole and ending inside
+        let whole = b"CGCCCGGCAGCAGCAGCAGCCCCAGCAGCAGCAGCAGCAGCCGCC".to_vec();
+        let inside = b"CGCCCGGCAGCAGCAGCAGCCCC".to_vec();
+        let from_inside = b"CCCCAGCAGCAGCAGCAGCAGCCGCC".to_vec();
+        let plain = b"CGCCCGGCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCCGCC".to_vec();
+        let reads = vec![whole.clone(), whole.clone(), whole, inside, from_inside, plain.clone()];
+        let r = uninterrupted("ATXN7", &reads).unwrap();
+        assert_eq!(r[0], b"CGCCCGGCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCCGCC");
+        assert_eq!(r[3], b"CGCCCGGCAGCAGCAGCAGC");
+        assert_eq!(r[4], b"CAGCAGCAGCAGCAGCAGCCGCC");
+        assert_eq!(r[5], plain);
+        // two reads can be errors; other loci are left alone
+        assert!(uninterrupted("ATXN7", &reads[1..3]).is_none());
+        assert!(uninterrupted("HTT", &reads).is_none());
+    }
 
     #[test]
     fn a_read_placed_at_another_locus_counts_where_its_mate_stands() {

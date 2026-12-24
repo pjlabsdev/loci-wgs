@@ -33,6 +33,8 @@ In development, no release yet.
 
 The other 19 pharmacogenes fit the parents in 99.4 % of 3,797 gene calls (3 of 3,800 not determined for lack of reads).
 
+RFC1 also names the unit of its reads, since only some (AAGGG and others) are linked to disease: 21 of 22 such units in a child are found in a parent.
+
 Not reliable yet, and marked so in the output: rare CYP2D6 hybrids other than *36 and *68, the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP), the phase of distant variants (CYP2B6).
 
 ## More

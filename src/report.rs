@@ -25,6 +25,8 @@ const MT_SCORE: f64 = 0.8;
 const Y_SCORE: f64 = 0.9;
 /// share of the Y markers with reads below which a haplogroup may be too shallow
 const Y_COVERED: f64 = 0.5;
+/// reads that show their unit below which RFC1 stays undetermined
+const RFC1_READS: u64 = 5;
 /// log10 lead of a diplotype below which it counts as uncertain
 const PGX_LOD: f64 = 2.0;
 /// a repeat whose exact length fits the parents in fewer trios than this share is marked
@@ -118,6 +120,14 @@ const MSG: &[(&str, &str, &str)] = &[
     ("rep-none", "{ $gene }: nicht bestimmt, zu wenige Reads", "{ $gene }: not determined, too few reads"),
     ("rep-interval", "95-%-Intervall { $interval }", "95 % interval { $interval }"),
     ("rep-confirm", "Mit einer eigenen Methode bestätigen (Repeat-PCR oder lange Reads). Allele über der Readlänge sind geschätzt.", "Confirm with a separate method (repeat-primed PCR or long reads). Alleles longer than the reads are estimates."),
+    ("rfc1-none", "RFC1: keine der mit CANVAS verbundenen Basenfolgen (AAGGG, ACAGG u. a.) gefunden, gelesen { $other }", "RFC1: none of the units linked to CANVAS (AAGGG, ACAGG and others) found, read { $other }"),
+    ("rfc1-one", "RFC1: Basenfolge { $units } gefunden, daneben { $other }", "RFC1: unit { $units } found, beside { $other }"),
+    ("rfc1-only", "RFC1: nur die Basenfolge { $units } gefunden, die mit CANVAS verbunden ist", "RFC1: only the unit { $units } found, which is linked to CANVAS"),
+    ("rfc1-few", "RFC1: Basenfolge nicht bestimmt, zu wenige Reads", "RFC1: unit not determined, too few reads"),
+    ("rfc1-reads", "Reads je Basenfolge: { $reads }; einem Allel sind sie nicht sicher zugeordnet", "reads per unit: { $reads }; they are not assigned to an allele with certainty"),
+    ("rfc1-carrier", "CANVAS ist rezessiv: Neben einem unauffälligen Allel bedeutet der Fund Anlageträger (etwa 4 bis 9 von 100 Menschen).", "CANVAS is recessive: beside an inconspicuous allele the finding means carrier (about 4 to 9 of 100 people)."),
+    ("rfc1-aaagg", "CANVAS ist rezessiv. AAAGG daneben gilt als harmlos, außer ab etwa 500 Kopien; diese Länge zeigen kurze Reads nicht.", "CANVAS is recessive. AAAGG beside it counts as harmless unless it has about 500 copies or more, a length short reads do not show."),
+    ("rfc1-both", "Tragen beide Allele die Folge und sind sie lang (ab etwa 250 Kopien), passt das zu CANVAS (rezessive Ataxie). Die Länge zeigen kurze Reads nicht.", "If both alleles carry the unit and are long (from about 250 copies), this fits CANVAS (recessive ataxia). Short reads do not show the length."),
     ("rep-atxn1", "Mit CAT-Unterbrechung im Repeat sind 36 bis 44 Kopien normal, ohne sie ab 39 krankhaft; loci-wgs meldet die Unterbrechung nicht.", "With a CAT interruption in the repeat 36 to 44 copies are normal, without it 39 and more are pathogenic; loci-wgs does not report the interruption."),
     ("rep-recessive", "Rezessiv: ein einzelnes verlängertes Allel bedeutet Anlageträger.", "Recessive: a single expanded allele means carrier."),
     ("pgx-diplotype", "{ $gene } { $diplotype }: { $phenotype }", "{ $gene } { $diplotype }: { $phenotype }"),
@@ -128,9 +138,9 @@ const MSG: &[(&str, &str, &str)] = &[
     ("pgx-untested", "{ $n } von { $all } Stellen haben unter { $min } Reads; damit nicht auszuschließen: { $alleles }", "{ $n } of { $all } positions have fewer than { $min } reads; not ruled out for that reason: { $alleles }"),
     ("pgx-read-as", "die übrigen Stellen sehen aus wie { $diplotype }", "the other positions look like { $diplotype }"),
     ("pgx-certain", "eindeutig aus den Reads", "unambiguous from the reads"),
-    ("pgx-equal-same", "ebenso möglich: { $others }; gleicher Phänotyp", "equally possible: { $others }; same phenotype"),
-    ("pgx-equal", "ebenso möglich: { $others }", "equally possible: { $others }"),
-    ("pgx-equal-pheno", "ebenso möglich: { $others }; Phänotyp dann { $phenotypes }", "equally possible: { $others }; phenotype then { $phenotypes }"),
+    ("pgx-equal-same", "passt ebenso zu den Reads: { $others }; gleicher Phänotyp", "fits the reads as well: { $others }; same phenotype"),
+    ("pgx-equal", "passt ebenso zu den Reads: { $others }", "fits the reads as well: { $others }"),
+    ("pgx-equal-pheno", "passt ebenso zu den Reads: { $others }; Phänotyp dann { $phenotypes }", "fits the reads as well: { $others }; phenotype then { $phenotypes }"),
     ("pgx-cis", "liegen beide Varianten auf demselben Chromosom, gilt { $phenotypes }", "if both variants lie on the same chromosome, the phenotype is { $phenotypes }"),
     ("pgx-unexplained", "Varianten, die kein bekanntes Allel erklärt: { $n }", "variants no known allele explains: { $n }"),
     ("pgx-low", "Stellen mit zu wenigen Reads: { $n }", "positions with too few reads: { $n }"),
@@ -191,7 +201,7 @@ const MSG: &[(&str, &str, &str)] = &[
     ("val-d6", "CYP2D6: { $good } von { $n } Diplotypen passen mit Kopienzahl zu den Eltern", "CYP2D6: { $good } of { $n } diplotypes fit the parents, copy number included"),
     ("limit-build", "Nur GRCh38. Gemessen mit Illumina-Reads von 150 Basen bei etwa 30facher Tiefe.", "GRCh38 only. Measured with Illumina reads of 150 bases at a depth of about 30x."),
     ("limit-long", "Repeats, die länger als ein Read sind, haben nur eine geschätzte Länge. Weniger zuverlässig ist die exakte Länge bei { $loci }.", "Repeats longer than a read have only an estimated length. The exact length is less reliable at { $loci }."),
-    ("limit-motif", "RFC1: Die Krankheit hängt an der Basenfolge des Repeats, die hier nicht unterschieden wird; auch NIPA1 und NOTCH2NL werden nur gemessen, nicht eingeordnet.", "RFC1: the disease depends on the sequence of the repeat, which is not told apart here; NIPA1 and NOTCH2NL are measured but not assessed either."),
+    ("limit-motif", "RFC1 wird nach der Basenfolge eingeordnet, nicht nach der Länge langer Allele; NIPA1 und NOTCH2NL werden nur gemessen, nicht eingeordnet.", "RFC1 is assessed by its unit, not by the length of long alleles; NIPA1 and NOTCH2NL are measured but not assessed."),
     ("limit-d6", "CYP2D6: Kopienzahl und Hybridgene kommen aus Tiefe und Basenanteilen; die Hybriden *36 und *68 werden nur mit *10 und *4 benannt, andere (*13) nicht.", "CYP2D6: copies and hybrid genes come from depth and base shares; the hybrids *36 and *68 are named only with *10 and *4, others (*13) not at all."),
     ("limit-phase", "Ob zwei entfernte Varianten auf demselben Chromosom liegen, ist mit kurzen Reads oft offen; gleich gute Diplotypen sind genannt (häufig bei CYP2B6).", "Whether two distant variants lie on the same chromosome often stays open with short reads; equally good diplotypes are listed (common at CYP2B6)."),
     ("limit-known", "Nur bekannte Allele werden benannt. Seltene oder neue Varianten außerhalb der untersuchten Stellen bleiben unerkannt.", "Only known alleles are named. Rare or new variants outside the positions looked at go unseen."),
@@ -392,6 +402,9 @@ fn repeats(o: &mut Parts, r: &Value, file: &str) {
             };
             rows.push(json!([id, v["unit"], copies(&v["genotype"]), interval(&v["ci"]), range.map(|x| x.normal_max), range.map(|x| x.disease_min), k(word),
                 format!("{} / {} / {}", v["reads"]["spanning"], v["reads"]["flanking"], v["reads"]["in_repeat"]), repeat_check(&id).map(|x| format!("{:.1} %", x * 100.0))]));
+            if v["motifs"].is_object() {
+                o.findings.push(rfc1(v, json!({"file": file, "path": format!("loci[{li}].variants[{vi}]")})));
+            }
             let Some(x) = range else { continue };
             let src = json!({"file": file, "path": format!("loci[{li}].variants[{vi}]")});
             let Some((c, up)) = class else {
@@ -433,6 +446,32 @@ fn repeats(o: &mut Parts, r: &Value, file: &str) {
     o.quality.push(quality("repeat_reads", k("qc-rep-depth"), json!(med), "", Some(med >= 15), tx("qc-rep-req", json!({"min": 15}))));
 }
 
+/// RFC1 by the unit of its reads: CANVAS needs both alleles expanded with a pathogenic unit
+fn rfc1(v: &Value, src: Value) -> Value {
+    use crate::repeats::RFC1_PATHOGENIC;
+    let mut m: Vec<(&str, u64)> = v["motifs"].as_object().into_iter().flatten().map(|(k, n)| (k.as_str(), n.as_u64().unwrap_or(0))).collect();
+    m.sort_by_key(|x| std::cmp::Reverse(x.1));
+    let names = |bad: bool| m.iter().filter(|x| RFC1_PATHOGENIC.contains(&x.0) == bad).map(|x| x.0).collect::<Vec<_>>().join(", ");
+    let (bad, other) = (names(true), names(false));
+    let reads = m.iter().map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(", ");
+    let few = m.iter().map(|x| x.1).sum::<u64>() < RFC1_READS;
+    let key = match (few, bad.is_empty(), other.is_empty()) {
+        (true, true, _) => "rfc1-few",
+        (_, true, _) => "rfc1-none",
+        (_, false, false) => "rfc1-one",
+        (_, false, true) => "rfc1-only",
+    };
+    let mut f = json!({"id": "repeat-RFC1", "text": tx(key, json!({"units": bad, "other": other})), "certainty": {"level": if key == "rfc1-few" { "none" } else { "partial" }}, "source": src});
+    if !reads.is_empty() {
+        f["certainty"]["text"] = tx("rfc1-reads", json!({"reads": reads}));
+    }
+    if !bad.is_empty() {
+        let own = k(if key == "rfc1-only" { "rfc1-both" } else if m.iter().any(|x| x.0 == "AAAGG") { "rfc1-aaagg" } else { "rfc1-carrier" });
+        f["meaning"] = json!({"text": tx("two", json!({"a": own, "b": k("rep-confirm")}))});
+    }
+    f
+}
+
 fn dip(d: &Value) -> String {
     list(d).iter().map(s).collect::<Vec<_>>().join("/")
 }
@@ -450,7 +489,15 @@ fn pgx(o: &mut Parts, p: &Value, file: &str, sex: Option<&str>) {
         let ph = &g["phenotype"];
         // the CFTR table speaks of patients only: no statement for everyone else
         let pheno = ph["phenotype"].as_str().filter(|_| gene != "CFTR");
-        let equal: Vec<String> = list(&g["equal"]).iter().map(dip).collect();
+        // with the odds of the call over it, rounded to two digits: *4/*9 (1:480)
+        let odds = list(&g["equal_odds"]);
+        let equal: Vec<String> = list(&g["equal"]).iter().enumerate().map(|(i, d)| match odds.get(i).and_then(|x| x.as_f64()) {
+            Some(x) if x >= 2.0 => {
+                let k = 10f64.powi((x.log10().floor() as i32 - 1).max(0));
+                format!("{} (1:{})", dip(d), ((x / k).round() * k) as u64)
+            }
+            _ => dip(d),
+        }).collect();
         let or = list(&ph["or"]);
         let (new, low) = (list(&g["unexplained"]).len(), list(&g["low_coverage"]).len());
         low_all += low;

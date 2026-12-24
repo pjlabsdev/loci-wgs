@@ -883,6 +883,10 @@ fn details_tab(d: &Data, de: bool) -> String {
         );
         o.push_str(&format!("<h2>{}</h2>\n", t("Repeat-Reads je Kopienzahl (Kopien×Reads)", "Repeat reads per copy number (copies×reads)")));
         table(&mut o, &[t("Repeat", "Repeat"), t("überspannende Reads", "spanning reads"), t("Reads mit einer Flanke (Untergrenze)", "reads with one flank (lower bound)")], reads);
+        if let Some(m) = list(&r["loci"]).iter().filter(|l| l["id"] == "RFC1").find_map(|l| l["variants"][0]["motifs"].as_object()) {
+            let units = m.iter().map(|(u, n)| format!("{} {}", esc(u), n)).collect::<Vec<_>>().join(", ");
+            o.push_str(&format!("<p class=\"alist\"><b>{}</b>: {}</p>", t("RFC1, Reads je Basenfolge (AAGGG, ACAGG, AGGGC, AAGGC und AGAGG sind mit CANVAS verbunden)", "RFC1, reads per unit (AAGGG, ACAGG, AGGGC, AAGGC and AGAGG are linked to CANVAS)"), if units.is_empty() { "-".to_string() } else { units }));
+        }
         o.push_str(&format!("<p class=\"alist\"><b>{}</b>: {} ({})</p>", t("Geschlecht für chrX", "Sex for chrX"), esc(&val(&r["sex"])), esc(&val(&r["sex_from"]))));
     }
     if let Some(p) = &d.pgx {

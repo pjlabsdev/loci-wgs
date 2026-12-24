@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const USAGE: &str = "loci-wgs-validate mt RESULT_DIR --trios TRIOS.tsv [--dev DEV.txt] [--base RESULT_DIR] [--other NAME=HAPLOGROUPS.tsv]... [--out FILE.tsv]
-  loci-wgs-validate repeats RESULT_DIR --trios TRIOS.tsv [--check CHECK_TRIOS.tsv] [--other NAME=EH_JSON_DIR]... [--out FILE.tsv] [--per-locus FILE.tsv]
+  loci-wgs-validate repeats RESULT_DIR --trios TRIOS.tsv [--check CHECK_TRIOS.tsv] [--other NAME=EH_JSON_DIR]... [--out FILE.tsv] [--per-locus FILE.tsv] [--units FILE.tsv]
   loci-wgs-validate pgx RESULT_DIR --trios TRIOS.tsv [--check CHECK_TRIOS.tsv] [--other Aldy=ALDY_DIR] [--out FILE.tsv] [--per-gene FILE.tsv]
   loci-wgs-validate pgx-freq RESULT_DIR [--exclude TRIOS.tsv]... [--out FILE.tsv]
   loci-wgs-validate y RESULT_DIR --tree TREE.json --positions POSITIONS.txt --truth POZNIK.txt --pairs FATHER_SON.tsv [--dev DEV.txt] [--out FILE.tsv]";
@@ -372,6 +372,31 @@ fn repeats(a: &[String]) {
         }
     }
     emit(&opt(a, "--out"), &["set", "tool", "mode", "genotypes", "consistent", "consistent_pct_ci95", "no_call"], &rows);
+    if let Some(p) = opt(a, "--units") {
+        // RFC1: carriers of each unit, and how often a unit of the child is in a parent
+        let units = |s: &str| -> Option<HashSet<String>> { tools[0].1.get(s)?["loci"].as_array()?.iter().find(|l| l["id"] == "RFC1")?["variants"][0]["motifs"].as_object().map(|m| m.keys().cloned().collect()) };
+        let all: Vec<HashSet<String>> = tools[0].1.keys().filter_map(|s| units(s)).collect();
+        let mut m: BTreeMap<String, [usize; 3]> = BTreeMap::new();
+        for u in all.iter().flatten() {
+            m.entry(u.clone()).or_default()[0] += 1;
+        }
+        for (_, t) in &trios {
+            let (Some(c), Some(f), Some(mo)) = (units(&t[0]), units(&t[1]), units(&t[2])) else { continue };
+            for u in &c {
+                let e = m.entry(u.clone()).or_default();
+                e[1] += 1;
+                e[2] += (f.contains(u) || mo.contains(u)) as usize;
+            }
+        }
+        let bad = |s: &HashSet<String>| s.iter().any(|u| lociwgs::repeats::RFC1_PATHOGENIC.contains(&u.as_str()));
+        let mut t = String::from("unit\tpathogenic\tsamples\tcarriers\tchildren\tin_a_parent\n");
+        for (u, [n, c, p]) in &m {
+            t.push_str(&format!("{u}\t{}\t{}\t{n}\t{c}\t{p}\n", if lociwgs::repeats::RFC1_PATHOGENIC.contains(&u.as_str()) { "yes" } else { "no" }, all.len()));
+        }
+        t.push_str(&format!("any_pathogenic\tyes\t{}\t{}\t\t\n", all.len(), all.iter().filter(|s| bad(s)).count()));
+        std::fs::write(&p, t).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        eprintln!("wrote {p}");
+    }
     if let Some(p) = opt(a, "--per-locus") {
         let mut t = String::from("variant\ttool\tgenotypes\tconsistent\tinconsistent\n");
         for ((id, tool), (ok, n)) in &per {

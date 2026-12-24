@@ -56,6 +56,7 @@ The result page of all parts run with the same prefix, built only from the resul
 Schema `genome.loci-wgs.repeats.v1`: catalog, sex (`male`, `female`, or `unknown` when chrX or the autosomes have too few reads; and where it came from), and per locus the contig, the reference start and end of its repeats, the ploidy, the reads holding the left flank (`flank_depth`) and per repeat:
 
 - `genotype`: copies of the unit per allele (one allele on chrY and on chrX in men)
+- `motifs` (RFC1 only): reads per five-base unit they repeat, units with at least 2 reads
 - `evidence`: `spanning` (every allele seen whole in reads), `flanking` (an allele longer than the spanning reads, from reads that hold one flank) or `in_repeat` (with reads inside the repeat)
 - `support`: spanning reads per allele; `reads`: spanning, flanking and inside reads used, and `foreign`: flanking reads of another sequence than every spanning read (only when there are any)
 - `spanning_copies` and `flanking_copies`: copies per read (flanking reads give lower bounds)
@@ -70,7 +71,7 @@ Schema `genome.loci-wgs.pgx.v1`: the allele definitions used and per gene:
 
 - `diplotype`: the two star alleles, for CYP2D6 with copies and hybrids (`*2x2`, `*36+*10`, `*68+*4`); for genes reported as combinations (`combination`: DPYD, CACNA1S, CFTR, RYR1) the first lists the variants on both chromosomes and the second also those on one
 - `phenotype`: phenotype of the diplotype as PharmCAT assigns it (when the data folder holds the phenotype files), not given for a CYP2D6 hybrid without its partner allele
-- `lod`: log10 likelihood over the next diplotype that differs; `equal`: diplotypes that explain the reads as well (phase unknown); `alternatives`: the next five with their distance
+- `lod`: log10 likelihood over the next diplotype that differs; `equal`: diplotypes that explain the reads as well (phase unknown); `equal_odds`: for each of them how many times more often the call is expected from the allele counts of 1000 Genomes (not for CYP2D6 with copies or hybrids; `LOCI_PGX_ODDS=0`: left out); `alternatives`: the next five with their distance
 - `unexplained`: positions whose reads the diplotype does not explain (a variant no named allele has); `low_coverage`: positions with fewer than 5 reads
 - `untested` and `read_as` (only when the gene is not determined): alleles that would change the phenotype and that the reads cannot rule out, because their own positions have fewer than 5 reads. `diplotype` is then `?`, `?`, there is no `phenotype`, and `read_as` holds the diplotype the other positions look like (`LOCI_PGX_UNTESTED=0`: the gene is named all the same)
 - `variants`: per defined position the VCF alleles, the reads per allele, the genotype and its quality; `other_reads` (when there are any): reads that show neither, as another base stands there. They count for `low_coverage`, not for the genotype

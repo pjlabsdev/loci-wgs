@@ -398,6 +398,10 @@ fn pgx_calls(v: &Value) -> BTreeMap<String, Pgx> {
         let name = g["gene"].as_str().unwrap_or("").to_string();
         let d = |x: &Value| -> [String; 2] { [x[0].as_str().unwrap_or("").to_string(), x[1].as_str().unwrap_or("").to_string()] };
         let dip = d(&g["diplotype"]);
+        // too few reads: no call
+        if dip[0] == lociwgs::pgx::UNKNOWN {
+            continue;
+        }
         if g["combination"].as_bool() == Some(true) {
             let split = |s: &str| -> Vec<String> { s.split(" + ").filter(|x| *x != "Reference" && !x.is_empty()).map(String::from).collect() };
             let hom = split(&dip[0]);

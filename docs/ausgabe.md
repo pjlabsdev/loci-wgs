@@ -53,7 +53,7 @@ The result page of all parts run with the same prefix, built only from the resul
 
 ## Repeats: PREFIX.repeats.json and PREFIX.repeats.tsv
 
-Schema `genome.loci-wgs.repeats.v1`: catalog, sex (and where it came from), and per locus the contig, the reference start and end of its repeats, the ploidy, the reads holding the left flank (`flank_depth`) and per repeat:
+Schema `genome.loci-wgs.repeats.v1`: catalog, sex (`male`, `female`, or `unknown` when chrX or the autosomes have too few reads; and where it came from), and per locus the contig, the reference start and end of its repeats, the ploidy, the reads holding the left flank (`flank_depth`) and per repeat:
 
 - `genotype`: copies of the unit per allele (one allele on chrY and on chrX in men)
 - `evidence`: `spanning` (every allele seen whole in reads), `flanking` (an allele longer than the spanning reads, from reads that hold one flank) or `in_repeat` (with reads inside the repeat)
@@ -72,7 +72,8 @@ Schema `genome.loci-wgs.pgx.v1`: the allele definitions used and per gene:
 - `phenotype`: phenotype of the diplotype as PharmCAT assigns it (when the data folder holds the phenotype files), not given for more than two copies of CYP2D6
 - `lod`: log10 likelihood over the next diplotype that differs; `equal`: diplotypes that explain the reads as well (phase unknown); `alternatives`: the next five with their distance
 - `unexplained`: positions whose reads the diplotype does not explain (a variant no named allele has); `low_coverage`: positions with fewer than 5 reads
-- `variants`: per defined position the VCF alleles, the reads per allele, the genotype and its quality
+- `untested` and `read_as` (only when the gene is not determined): alleles that would change the phenotype and that the reads cannot rule out, because their own positions have fewer than 5 reads. `diplotype` is then `?`, `?`, there is no `phenotype`, and `read_as` holds the diplotype the other positions look like (`LOCI_PGX_UNTESTED=0`: the gene is named all the same)
+- `variants`: per defined position the VCF alleles, the reads per allele, the genotype and its quality; `other_reads` (when there are any): reads that show neither, as another base stands there. They count for `low_coverage`, not for the genotype
 - `copy_number` (CYP2D6 only): `total_depth` copies of CYP2D6 + CYP2D7 from depth and `total` its whole number, `body_reads` reads with the CYP2D6 and with the CYP2D7 base at the differing positions of the gene body, `cyp2d6` whole CYP2D6 genes (one: the second allele is *5; none: *5/*5)
 
 The TSV holds one line per gene: sample, gene, diplotype, LOD, equal diplotypes, unexplained positions and the number of low-coverage positions.

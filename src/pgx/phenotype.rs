@@ -43,7 +43,7 @@ impl Table {
         Some(Table::parse(&t))
     }
 
-    fn parse(t: &str) -> Table {
+    pub(super) fn parse(t: &str) -> Table {
         Table(t.lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
             (f.len() == 4).then(|| ((f[0].to_string(), f[1].to_string()), (f[2].to_string(), f[3].to_string())))

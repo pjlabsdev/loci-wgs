@@ -123,6 +123,10 @@ const MSG: &[(&str, &str, &str)] = &[
     ("pgx-diplotype", "{ $gene } { $diplotype }: { $phenotype }", "{ $gene } { $diplotype }: { $phenotype }"),
     ("pgx-diplotype-only", "{ $gene } { $diplotype }", "{ $gene } { $diplotype }"),
     ("pgx-cn", "CYP2D6: { $copies } Kopien des Gens, Diplotyp nicht sicher benannt (gelesen { $diplotype })", "CYP2D6: { $copies } copies of the gene, diplotype not named with certainty (read as { $diplotype })"),
+    ("pgx-open", "{ $gene }: nicht bestimmt, zu wenige Reads", "{ $gene }: not determined, too few reads"),
+    ("pgx-empty", "keine der { $all } Stellen hat { $min } oder mehr Reads", "none of the { $all } positions has { $min } or more reads"),
+    ("pgx-untested", "{ $n } von { $all } Stellen haben unter { $min } Reads; damit nicht auszuschließen: { $alleles }", "{ $n } of { $all } positions have fewer than { $min } reads; not ruled out for that reason: { $alleles }"),
+    ("pgx-read-as", "die übrigen Stellen sehen aus wie { $diplotype }", "the other positions look like { $diplotype }"),
     ("pgx-certain", "eindeutig aus den Reads", "unambiguous from the reads"),
     ("pgx-equal-same", "ebenso möglich: { $others }; gleicher Phänotyp", "equally possible: { $others }; same phenotype"),
     ("pgx-equal", "ebenso möglich: { $others }", "equally possible: { $others }"),
@@ -358,8 +362,9 @@ fn y(o: &mut Parts, y: &Value, file: &str, sex: Option<&str>) {
             "certainty": {"level": if sure { "certain" } else { "partial" }, "text": if sure { tx("score", json!({"score": sc})) } else { tx("y-low", json!({"score": sc, "covered": format!("{:.0}", covered * 100.0)})) }}, "source": src}));
         o.quality.push(quality("y_markers", k("qc-y"), pct(covered), "%", Some(covered >= Y_COVERED), tx("qc-y-req", json!({"min": (Y_COVERED * 100.0) as u64}))));
     } else {
-        // reads of a man must show the markers: without them the Y part failed to answer
-        let man = sex == Some("male");
+        // only reads that show a woman say that there is no Y; a man, or a file whose sex is
+        // unknown, just lacks the reads
+        let man = sex != Some("female");
         o.findings.push(json!({"id": "y-haplogroup", "text": k(if man { "y-few" } else { "y-none" }), "certainty": {"level": if man { "none" } else { "certain" }}, "source": src}));
         o.quality.push(quality("y_markers", k("qc-y"), pct(covered), "%", if man { Some(false) } else { None }, tx("qc-y-req", json!({"min": (Y_COVERED * 100.0) as u64}))));
     }
@@ -452,6 +457,27 @@ fn pgx(o: &mut Parts, p: &Value, file: &str, sex: Option<&str>) {
         let cn = g["copy_number"]["cyp2d6"].as_u64();
         let many = cn.is_some_and(|n| n > 2);
         let mut why = vec![];
+        let open = list(&g["untested"]);
+        if !open.is_empty() {
+            let mut names = open.iter().take(4).map(s).collect::<Vec<_>>().join(", ");
+            if open.len() > 4 {
+                names.push_str(&format!(" (+{})", open.len() - 4));
+            }
+            let all = list(&g["variants"]).len();
+            let min = crate::pgx::MIN_READS;
+            let note = if low == all {
+                tx("pgx-empty", json!({"all": all, "min": min}))
+            } else {
+                tx("two", json!({"a": tx("pgx-untested", json!({"n": low, "all": all, "min": min, "alleles": names})), "b": tx("pgx-read-as", json!({"diplotype": dip(&g["read_as"])}))}))
+            };
+            let mut f = json!({"id": format!("pgx-{gene}"), "text": tx("pgx-open", json!({"gene": gene})), "certainty": {"level": "none", "text": note}, "source": {"file": file, "path": format!("genes[{gi}]")}});
+            if DRUGS.iter().any(|x| x.0 == gene) {
+                f["meaning"] = json!({"text": tx("pgx-drugs", json!({"drugs": k(&format!("drugs-{gene}"))}))});
+            }
+            o.findings.push(f);
+            rows.push(json!([gene, k("class-none"), k("class-none"), null, "", k(&format!("drugs-{gene}")), null]));
+            continue;
+        }
         if many {
             why.push(k("pgx-d6-cn"));
         } else if gene == "CYP2D6" {
@@ -734,5 +760,25 @@ mod tests {
         assert!(repeat_check("HTT").unwrap() > 0.95 && repeat_check("nothing").is_none());
         assert_eq!(ymd(0), "1970-01-01");
         assert_eq!(ymd(20_811), "2026-12-24");
+    }
+
+    #[test]
+    fn missing_reads_never_read_as_a_result() {
+        let v = |n: u32| json!({"position": 1, "reads": [n, 0]});
+        let gene = |vars: Value, low: Value| json!({"genes": [{"gene": "CYP2C19", "diplotype": ["?", "?"], "read_as": ["*1", "*1"], "untested": ["*2", "*17"], "low_coverage": low, "variants": vars, "lod": 0.0, "equal": [], "unexplained": []}]});
+        // one of two positions without reads, then both
+        for (vars, low, note) in [(json!([v(0), v(30)]), json!(["a"]), "two"), (json!([v(0), v(0)]), json!(["a", "b"]), "pgx-empty")] {
+            let mut o = Parts::default();
+            pgx(&mut o, &gene(vars, low), "S.pgx.json", None);
+            let f = &o.findings[0];
+            assert_eq!((&f["text"]["key"], &f["certainty"]["level"], &f["certainty"]["text"]["key"]), (&json!("pgx-open"), &json!("none"), &json!(note)));
+            assert!(!o.results[0].to_string().contains("*1"));
+        }
+        // no Y markers: only a woman has no Y chromosome
+        for (sex, key, level) in [(Some("female"), "y-none", "certain"), (Some("male"), "y-few", "none"), (Some("unknown"), "y-few", "none"), (None, "y-few", "none")] {
+            let mut o = Parts::default();
+            y(&mut o, &json!({"markers_covered": 0, "markers_total": 100, "best": null}), "S.y.json", sex);
+            assert_eq!((&o.findings[0]["text"]["key"], &o.findings[0]["certainty"]["level"]), (&json!(key), &json!(level)));
+        }
     }
 }

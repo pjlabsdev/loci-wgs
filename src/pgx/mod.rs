@@ -104,6 +104,8 @@ fn wobble_seen() -> bool {
 pub const COMBINATION: &[&str] = &["CACNA1S", "CFTR", "DPYD", "RYR1"];
 /// a position with fewer reads is reported as low coverage
 pub const MIN_READS: u32 = 5;
+/// allele name of a gene that is not determined
+pub const UNKNOWN: &str = "?";
 
 pub struct Options<'a> {
     pub input: &'a str,
@@ -111,6 +113,10 @@ pub struct Options<'a> {
     pub defs: &'a str,
     pub genes: Option<Vec<String>>,
     pub threads: usize,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -121,6 +127,10 @@ pub struct VariantObs {
     pub alleles: Vec<String>,
     /// reads per VCF allele
     pub reads: Vec<u32>,
+    /// reads over the position that fit several alleles equally, as another base stands there
+    /// (RYR1 c.7089C>G in samples with T: no read counts, yet G is ruled out)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub other_reads: u32,
     /// most likely genotype (VCF allele indices) and its log10 margin over the next
     pub genotype: [usize; 2],
     pub quality: f64,
@@ -153,6 +163,13 @@ pub struct GeneCall {
     pub unexplained: Vec<String>,
     /// positions with fewer than MIN_READS reads
     pub low_coverage: Vec<String>,
+    /// alleles that would change the phenotype and whose own positions have too few reads to
+    /// rule them out. With any of them the gene is not determined: `diplotype` is ?/?, there is
+    /// no phenotype, and `read_as` holds what the remaining reads look like
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub untested: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<[String; 2]>,
     pub variants: Vec<VariantObs>,
     /// CYP2D6: copies from depth and from the CYP2D6/CYP2D7 base shares (LOCI_PGX_CYP2D6_CN)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,6 +302,7 @@ fn novel_gain(gl: &[Vec<f64>], a: &[usize], b: &[usize]) -> f64 {
 fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copies: usize) -> GeneCall {
     // candidate sequences per position: the VCF allele between the reference flanks
     let mut obs = vec![];
+    let mut others = vec![];
     // per read pair the allele it shows at each position
     let mut frag: std::collections::BTreeMap<&[u8], Vec<(usize, usize)>> = std::collections::BTreeMap::new();
     // only the reads that reach over a position are looked at (RYR1: 345 positions, 60,000 reads):
@@ -297,6 +315,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         let rl = v.alleles[0].len();
         let (s, e) = (p0.saturating_sub(FLANK), p0 + rl + FLANK);
         let mut counts = vec![0u32; v.alleles.len()];
+        let mut other = 0u32;
         if s >= wstart && e <= wstart + refwin.len() {
             let left = &refwin[s - wstart..p0 - wstart];
             let right = &refwin[p0 + rl - wstart..e - wstart];
@@ -320,11 +339,14 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
                         let k = d.iter().position(|&x| x == m).unwrap();
                         counts[k] += 1;
                         frag.entry(qn.as_slice()).or_default().push((vi, k));
+                    } else if m <= 2 + seg.len() / 20 {
+                        other += 1;
                     }
                 }
             }
         }
         obs.push(counts);
+        others.push(if untested_open() { other } else { 0 });
     }
     let par: Vec<Option<usize>> = g.variants.iter().map(|v| paralog_allele(g, v)).collect();
     let gls: Vec<Vec<Vec<f64>>> = obs.iter().zip(&g.variants).zip(&par).map(|((c, v), &q)| genotype_lik(c, error_at(v), q)).collect();
@@ -484,10 +506,11 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
                 unexplained.push(label(v));
             }
         }
-        if c.iter().sum::<u32>() < MIN_READS {
+        let other_reads = others[variants.len()];
+        if c.iter().sum::<u32>() + other_reads < MIN_READS {
             low.push(label(v));
         }
-        variants.push(VariantObs { position: v.pos, rsid: v.rsid.clone(), hgvs: v.hgvs.clone(), alleles: v.alleles.clone(), reads: c.clone(), genotype: [a, b], quality: q });
+        variants.push(VariantObs { position: v.pos, rsid: v.rsid.clone(), hgvs: v.hgvs.clone(), alleles: v.alleles.clone(), reads: c.clone(), other_reads, genotype: [a, b], quality: q });
     }
     let (mut diplotype, mut lod, mut equal, mut alternatives) = (if na > 0 { name(bi, bj) } else { [String::new(), String::new()] }, next, equal, alternatives);
     if combination {
@@ -521,6 +544,8 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         alternatives,
         unexplained,
         low_coverage: low,
+        untested: vec![],
+        read_as: None,
         variants,
         copy_number: None,
         phenotype: None,
@@ -545,6 +570,47 @@ pub fn load_defs(dir: &str) -> Result<Vec<defs::Gene>, String> {
         return Err(format!("{dir}: no allele definition files (*.json)"));
     }
     Ok(genes)
+}
+
+/// LOCI_PGX_UNTESTED=0: positions without reads are only counted, and the gene is named from the
+/// other positions, as before
+fn untested_open() -> bool {
+    std::env::var("LOCI_PGX_UNTESTED").map(|v| v != "0").unwrap_or(true)
+}
+
+/// the named alleles the reads cannot rule out for lack of reads and that would change the
+/// phenotype on either chromosome. A position without reads fits every allele, and the prior then
+/// names the most common one: a file without chr10 read as CYP2C19 *1/*1, normal metabolizer. An
+/// allele counts as tested when one of its own positions has MIN_READS reads and does not show it.
+/// Without a phenotype table every such allele counts.
+/// At full depth this hardly ever happens (599 samples of 1000 Genomes 30x, 19 genes)
+fn untested(g: &defs::Gene, c: &GeneCall, t: Option<&phenotype::Table>) -> Vec<String> {
+    let depth = |v: usize| c.variants[v].reads.iter().sum::<u32>() + c.variants[v].other_reads;
+    g.alleles.iter().filter(|a| {
+        // an allele without a variant against the reference genome has no position of its own; the
+        // gene's reference allele can have one (CYP3A5*1, the genome carries *3)
+        let own = || a.allows.iter().enumerate().filter(|(_, x)| !x.contains(&0));
+        let open = own().any(|(v, _)| depth(v) < MIN_READS);
+        let absent = own().any(|(v, x)| depth(v) >= MIN_READS && !c.variants[v].genotype.iter().any(|k| x.contains(k)));
+        if !open || absent {
+            return false;
+        }
+        let Some(t) = t else { return true };
+        let x = a.name.clone();
+        if c.combination {
+            let normal = "Reference".to_string();
+            let p = |d: [String; 2]| t.of(&d, &[]).phenotype;
+            return p([normal.clone(), x.clone()]) != p([normal.clone(), normal.clone()]) || p([x.clone(), x]) != p([normal.clone(), normal]);
+        }
+        let now = t.of(&c.diplotype, &[]).phenotype;
+        // one copy (*5) stays one copy
+        (0..2).filter(|&i| c.diplotype[i] != "*5" || g.name != "CYP2D6").any(|i| {
+            let mut d = c.diplotype.clone();
+            d[i] = x.clone();
+            let p = t.of(&d, &[]).phenotype;
+            p.is_none() || p != now
+        })
+    }).map(|a| a.name.clone()).collect()
 }
 
 pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
@@ -615,6 +681,19 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
         }
         // a duplicated or hybrid CYP2D6 is not named yet, so its phenotype stays open
         c.phenotype = if cn.as_ref().is_some_and(|n| n.cyp2d6 > 2) { None } else { phenotype::Table::load(o.defs, &g.name).map(|t| if c.combination { t.of_variants(&c.diplotype) } else { t.of(&c.diplotype, &c.equal) }) };
+        // a gene that is gone has no reads by itself
+        if cn.as_ref().is_none_or(|n| n.cyp2d6 > 0) && untested_open() {
+            let t = phenotype::Table::load(o.defs, &g.name);
+            c.untested = untested(g, &c, t.as_ref());
+            if !c.untested.is_empty() {
+                runlog::decision("pgx_call", &g.name, "not determined", "too few reads at positions of alleles that would change the phenotype", json!({"min_reads": MIN_READS, "alleles": c.untested, "positions": c.low_coverage, "read_as": c.diplotype}));
+                c.read_as = Some(std::mem::replace(&mut c.diplotype, [UNKNOWN.to_string(), UNKNOWN.to_string()]));
+                c.phenotype = None;
+                c.lod = 0.0;
+                c.equal.clear();
+                c.alternatives.clear();
+            }
+        }
         c.copy_number = cn;
         runlog::trace(&g.name, "diplotype", json!({"diplotype": c.diplotype, "lod": c.lod, "equal": c.equal, "unexplained": c.unexplained}));
         if !c.equal.is_empty() {
@@ -656,6 +735,36 @@ mod tests {
         // an allele that needs the alt where the reads show none is not helped
         let gl = genotype_lik(&[30, 0], READ_ERROR, None);
         assert_eq!(novel_gain(&gl, &[1], &[0]), 0.0);
+    }
+
+    #[test]
+    fn an_allele_without_reads_is_not_ruled_out() {
+        let var = |pos| defs::Variant { pos, rsid: String::new(), hgvs: pos.to_string(), alleles: vec!["A".into(), "G".into()] };
+        let named = |n: &str, allows: Vec<Vec<usize>>| defs::Named { name: n.into(), reference: n == "*1", defined: 1, allows };
+        let g = defs::Gene {
+            name: "G".into(),
+            chrom: "chr1".into(),
+            version: String::new(),
+            variants: vec![var(100), var(200)],
+            alleles: vec![named("*1", vec![vec![0], vec![0]]), named("*2", vec![vec![1], vec![0]]), named("*3", vec![vec![1], vec![1]]), named("*4", vec![vec![0], vec![1]])],
+        };
+        let t = phenotype::Table::parse("*1\t*1\tNormal\t\n*1\t*2\tPoor\t\n*1\t*3\tPoor\t\n*1\t*4\tNormal\t\n");
+        let obs = |a: u32, b: u32| {
+            let v = |n| VariantObs { position: 0, rsid: String::new(), hgvs: String::new(), alleles: vec!["A".into(), "G".into()], reads: vec![n, 0], other_reads: 0, genotype: [0, 0], quality: 0.0 };
+            let mut c = call_gene(&g, &[], b"", 0, 2);
+            c.diplotype = ["*1".into(), "*1".into()];
+            c.variants = vec![v(a), v(b)];
+            c
+        };
+        // every position read: nothing is open
+        assert!(untested(&g, &obs(30, 30), Some(&t)).is_empty());
+        // no reads at 100: *2 is open; *3 is ruled out at 200
+        assert_eq!(untested(&g, &obs(0, 30), Some(&t)), ["*2"]);
+        // no reads at 200: *4 is open but leaves the phenotype as it is, unless no table says so
+        assert!(untested(&g, &obs(30, 4), Some(&t)).is_empty());
+        assert_eq!(untested(&g, &obs(30, 4), None), ["*4"]);
+        // no reads at all
+        assert_eq!(untested(&g, &obs(0, 0), Some(&t)), ["*2", "*3"]);
     }
 
     #[test]

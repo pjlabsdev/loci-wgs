@@ -29,7 +29,7 @@ In development, no release yet.
 | CYP2D6: fits / contradicts / ambiguous | 48 / 9 / 43 | Aldy: 72 / 24 / 4 |
 | Seconds per sample: mtDNA, Y, repeats, pharmacogenes | 2.6, 9.5, 0.46, 2.3 | 28.9, 29.2, 1.50, 81.7 |
 
-The other 17 pharmacogenes fit the parents in 99.4 % of 3,400 gene calls.
+The other 19 pharmacogenes fit the parents in 99.4 % of 3,797 gene calls (3 of 3,800 not determined for lack of reads).
 
 Not reliable yet, and marked so in the output: duplications and hybrids of CYP2D6, the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP, ATXN3), the phase of distant variants (CYP2B6).
 

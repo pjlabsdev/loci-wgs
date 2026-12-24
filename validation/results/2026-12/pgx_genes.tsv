@@ -1,6 +1,7 @@
 gene	tool	calls	consistent	consistent_with_equal
 ABCG2	loci-wgs	200	200	200
 CACNA1S	loci-wgs	200	200	200
+CFTR	loci-wgs	200	200	200
 CYP2B6	loci-wgs	200	195	197
 CYP2C19	loci-wgs	200	200	200
 CYP2C9	loci-wgs	200	200	200
@@ -8,11 +9,12 @@ CYP3A4	loci-wgs	200	200	200
 CYP3A5	loci-wgs	200	200	200
 CYP4F2	loci-wgs	200	196	197
 DPYD	loci-wgs	200	199	199
-G6PD	loci-wgs	200	200	200
+G6PD	loci-wgs	198	198	198
 IFNL3	loci-wgs	200	200	200
 NAT2	loci-wgs	200	200	200
 NUDT15	loci-wgs	200	200	200
-SLCO1B1	loci-wgs	200	194	198
+RYR1	loci-wgs	200	199	199
+SLCO1B1	loci-wgs	199	193	197
 TPMT	loci-wgs	200	200	200
 UGT1A1	loci-wgs	200	195	195
 VKORC1	loci-wgs	200	200	200

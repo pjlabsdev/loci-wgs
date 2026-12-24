@@ -439,6 +439,7 @@ fn fig_pgx(p: &Value, de: bool) -> String {
         // single-variant genes name both alleles after the rsID: name it once
         let dip = match (dv.first().and_then(|a| a.split_once(' ')), dv.get(1).and_then(|b| b.split_once(' '))) {
             (Some((r1, a)), Some((r2, b))) if r1 == r2 && r1.starts_with("rs") => format!("{r1}: {a} / {b}"),
+            _ if g["read_as"].is_array() => t("nicht bestimmt", "not determined").to_string(),
             _ => dv.join(" / "),
         };
         let short: String = if dip.chars().count() > 40 { dip.chars().take(39).collect::<String>() + "…" } else { dip.clone() };
@@ -891,7 +892,7 @@ fn details_tab(d: &Data, de: bool) -> String {
             .map(|g| {
                 vec![
                     esc(&val(&g["gene"])),
-                    esc(&list(&g["diplotype"]).iter().map(val).collect::<Vec<_>>().join(" / ")),
+                    if g["read_as"].is_array() { t("nicht bestimmt", "not determined").to_string() } else { esc(&list(&g["diplotype"]).iter().map(val).collect::<Vec<_>>().join(" / ")) },
                     format!("{:.1}", num(&g["lod"])),
                     esc(&list(&g["equal"]).iter().map(|x| list(x).iter().map(val).collect::<Vec<_>>().join("/")).collect::<Vec<_>>().join(", ")),
                     esc(&list(&g["unexplained"]).iter().map(val).collect::<Vec<_>>().join(", ")),

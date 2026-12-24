@@ -20,7 +20,7 @@ For the mtDNA the expected but missing polymorphisms (`missing`) and the polymor
 - mtDNA: 252 samples (`data/mt_samples.txt`): the 100 mother-child trios and 52 unrelated samples of all populations.
 - Y: 174 men (`data/y_samples.txt`): the 49 father-son pairs and men with a call in Poznik et al. 2016.
 - Repeats: the 31 loci of the built-in catalog, only the CRAM containers within 1 kb of them fetched (`data/str_regions.tsv`, CRAI reference id and 1-based range; `scripts/fetch_loci.py`). Development: the 100 trios of `data/mother_child_trios.tsv` (299 samples); check: the 100 trios of `data/str_check_trios.tsv` (300 samples, none in a development trio). Sex from the pedigree (`--sex`).
-- Pharmacogenes: 17 of the 20 genes of the PharmCAT allele definitions (left out: CFTR and RYR1, fetched but not yet run); CYP2D6 on its own from chr22:42,060,000-42,200,000 (CYP2D6, CYP2D7 and flanks for the copy number), the same 599 samples and trios as the repeats; CRAM containers of the gene regions (`data/pgx_regions.tsv`: CRAI reference id, start, end, gene).
+- Pharmacogenes: 19 of the 20 genes of the PharmCAT allele definitions; CYP2D6 on its own from chr22:42,060,000-42,200,000 (CYP2D6, CYP2D7 and flanks for the copy number), the same 599 samples and trios as the repeats; CRAM containers of the gene regions (`data/pgx_regions.tsv`: CRAI reference id, start, end, gene).
 - Development set: `data/dev.txt` (52 samples). Changes are tuned on it; the rest is the check set and reported separately (column `set`). Neither is unseen: claims for a release need a new, frozen set.
 
 ## Commands
@@ -33,7 +33,7 @@ validation/scripts/fetch.sh validation/data/y_samples.txt 23 kg/ychr
 # loci-wgs on every sample (trees and markers as in docs/daten.md, REF = GRCh38 with chrM and chrY)
 for s in $(cat validation/data/mt_samples.txt); do loci-wgs mt kg/mt/$s.cram phylotree-17.2 out/$s --ref REF.fa -t 1; done
 for s in $(cat validation/data/str_samples.txt); do loci-wgs repeats kg/str/$s.cram outs/$s --ref REF.fa -t 1 --sex male|female; done   # sex from the pedigree
-for s in $(cat validation/data/str_samples.txt); do loci-wgs pgx kg/pgx/$s.cram DEFS outp/$s --ref REF.fa -t 1 --genes ABCG2,CACNA1S,CYP2B6,CYP2C19,CYP2C9,CYP3A4,CYP3A5,CYP4F2,DPYD,G6PD,IFNL3,NAT2,NUDT15,SLCO1B1,TPMT,UGT1A1,VKORC1; done   # DEFS = PharmCAT GENE_translation.json files
+for s in $(cat validation/data/str_samples.txt); do loci-wgs pgx kg/pgx/$s.cram DEFS outp/$s --ref REF.fa -t 1 --genes ABCG2,CACNA1S,CFTR,CYP2B6,CYP2C19,CYP2C9,CYP3A4,CYP3A5,CYP4F2,DPYD,G6PD,IFNL3,NAT2,NUDT15,RYR1,SLCO1B1,TPMT,UGT1A1,VKORC1; done   # DEFS = PharmCAT GENE_translation.json files
 for s in $(cat validation/data/y_samples.txt); do loci-wgs y kg/ychr/$s.cram tree.json new_positions.txt outy/$s --ref REF.fa -t 1; done
 
 # the tables

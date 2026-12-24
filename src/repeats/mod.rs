@@ -84,6 +84,7 @@ pub struct RepeatsResult {
     pub schema: &'static str,
     pub tool: String,
     pub catalog: String,
+    /// male, female or unknown (too few reads of chrX or of the autosomes)
     pub sex: String,
     pub sex_from: String,
     pub loci: Vec<LocusCall>,
@@ -568,6 +569,15 @@ fn few_span() -> bool {
 /// LOCI_STR_CI_ALL=0 takes the 95 % interval only over the allowed lengths, as before
 fn ci_all() -> bool {
     std::env::var("LOCI_STR_CI_ALL").map(|v| v != "0").unwrap_or(true)
+}
+
+/// fewer reads than this at the median chrX or autosomal locus window (30x: hundreds): sex unknown
+pub const SEX_MIN_READS: f64 = 5.0;
+
+/// LOCI_STR_SEX_OPEN=0: a file without reads of chrX or of the autosomes gets a sex all the same
+/// (female without any reads, male without chrX), as before
+fn sex_open() -> bool {
+    std::env::var("LOCI_STR_SEX_OPEN").map(|v| v != "0").unwrap_or(true)
 }
 
 /// LOCI_STR_SEX=0 infers the sex from the reads holding a flank, as before
@@ -1059,7 +1069,8 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
             let ratio = if a > 0.0 { x / a } else { 1.0 };
             // between one copy (0.5) and two (1.0) on a log scale: 0.7
             let cut = if all { 0.7 } else { 0.75 };
-            let s = if ratio < cut { "male" } else { "female" };
+            // without reads there is no ratio: chrX or the autosomes are missing in the file
+            let s = if sex_open() && (x < SEX_MIN_READS || a < SEX_MIN_READS) { "unknown" } else if ratio < cut { "male" } else { "female" };
             if all {
                 runlog::decision("repeats_call", "sex", s, "reads of the chrX loci against the autosomal loci (male below 0.7)", json!({"x_median_reads": x, "autosomal_median_reads": a, "ratio": ratio}));
             } else {

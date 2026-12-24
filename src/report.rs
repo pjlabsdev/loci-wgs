@@ -128,9 +128,9 @@ const MSG: &[(&str, &str, &str)] = &[
     ("pgx-untested", "{ $n } von { $all } Stellen haben unter { $min } Reads; damit nicht auszuschließen: { $alleles }", "{ $n } of { $all } positions have fewer than { $min } reads; not ruled out for that reason: { $alleles }"),
     ("pgx-read-as", "die übrigen Stellen sehen aus wie { $diplotype }", "the other positions look like { $diplotype }"),
     ("pgx-certain", "eindeutig aus den Reads", "unambiguous from the reads"),
-    ("pgx-equal-same", "ebenso möglich: { $others }; gleicher Phänotyp", "equally possible: { $others }; same phenotype"),
-    ("pgx-equal", "ebenso möglich: { $others }", "equally possible: { $others }"),
-    ("pgx-equal-pheno", "ebenso möglich: { $others }; Phänotyp dann { $phenotypes }", "equally possible: { $others }; phenotype then { $phenotypes }"),
+    ("pgx-equal-same", "passt ebenso zu den Reads: { $others }; gleicher Phänotyp", "fits the reads as well: { $others }; same phenotype"),
+    ("pgx-equal", "passt ebenso zu den Reads: { $others }", "fits the reads as well: { $others }"),
+    ("pgx-equal-pheno", "passt ebenso zu den Reads: { $others }; Phänotyp dann { $phenotypes }", "fits the reads as well: { $others }; phenotype then { $phenotypes }"),
     ("pgx-cis", "liegen beide Varianten auf demselben Chromosom, gilt { $phenotypes }", "if both variants lie on the same chromosome, the phenotype is { $phenotypes }"),
     ("pgx-unexplained", "Varianten, die kein bekanntes Allel erklärt: { $n }", "variants no known allele explains: { $n }"),
     ("pgx-low", "Stellen mit zu wenigen Reads: { $n }", "positions with too few reads: { $n }"),
@@ -450,7 +450,15 @@ fn pgx(o: &mut Parts, p: &Value, file: &str, sex: Option<&str>) {
         let ph = &g["phenotype"];
         // the CFTR table speaks of patients only: no statement for everyone else
         let pheno = ph["phenotype"].as_str().filter(|_| gene != "CFTR");
-        let equal: Vec<String> = list(&g["equal"]).iter().map(dip).collect();
+        // with the odds of the call over it, rounded to two digits: *4/*9 (1:480)
+        let odds = list(&g["equal_odds"]);
+        let equal: Vec<String> = list(&g["equal"]).iter().enumerate().map(|(i, d)| match odds.get(i).and_then(|x| x.as_f64()) {
+            Some(x) if x >= 2.0 => {
+                let k = 10f64.powi((x.log10().floor() as i32 - 1).max(0));
+                format!("{} (1:{})", dip(d), ((x / k).round() * k) as u64)
+            }
+            _ => dip(d),
+        }).collect();
         let or = list(&ph["or"]);
         let (new, low) = (list(&g["unexplained"]).len(), list(&g["low_coverage"]).len());
         low_all += low;

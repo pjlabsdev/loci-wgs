@@ -217,6 +217,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_PGX_D7_COMMON", "1 (0: only bases of the CYP2D7 reference count as misread; 1: also 42127512T, common in CYP2D7)"),
     ("LOCI_PGX_PRIOR_D6", "1 (0: no allele counts for CYP2D6 among diplotypes that explain the reads equally)"),
     ("LOCI_PGX_CYP2D6_HET", "1 (0: one copy after the depth also when the reads show two alleles; 1: two copies then)"),
+    ("LOCI_PGX_ODDS", "1 (0: no odds from allele frequencies beside the diplotypes that explain the reads equally)"),
     ("LOCI_PGX_CYP2D6_HYBRID", "1 (0: CYP2D6 with at most two copies in the diplotype, no *36 and *68; 1: copies shared out between the alleles, *36+*10 and *68+*4 named)"),
     ("LOCI_PGX_CYP2D6_CN", "1 (0: CYP2D6 as two copies; 1: copies from depth and CYP2D6/CYP2D7 base shares, one copy = *5)"),
     ("LOCI_PGX_PARALOG", "1 (0: the CYP2D7 base at a CYP2D6/CYP2D7 difference costs the read error 2 %; 1: 15 %)"),

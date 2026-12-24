@@ -1,21 +1,47 @@
 # loci-wgs
 
-Besondere Genorte aus WGS: Wiederholungs-Expansionen, mtDNA- und Y-Haplogruppen, Pharmakogene.
+Special loci from whole-genome sequencing: mtDNA and Y haplogroups, repeat lengths at disease loci, star alleles of pharmacogenes. One Rust program for macOS, Linux and Windows, everything on your own computer. Research use only.
 
-Teil von PJ Labs: Jedes externe Werkzeug der Genom-Auswertung wird durch ein eigenes Tool ersetzt, komplett in Rust, schneller und genauer als das Original, gemessen an einer vom Original unabhängigen Wahrheit.
+**Replaces:** Haplogrep 3, Yleaf, ExpansionHunter, Aldy. Deutsche Kurzfassung [unten](#deutsch).
 
-**Ersetzt:** ExpansionHunter, Haplogrep 3, Yleaf, Aldy
+## Quickstart
 
-## Stand
+```
+cargo build --release
+loci-wgs setup DATA_DIR                    # once: trees, markers, allele definitions (24 MB)
+loci-wgs all SAMPLE.bam out/SAMPLE --ref GRCh38.fa --data DATA_DIR
+```
 
-In Entwicklung. Die Verfahren entstehen zuerst in Genome 4 und werden hierher ausgegliedert, sobald sie gegen ihr Original gemessen sind.
+This writes the page `out/SAMPLE.html`, the summary `out/SAMPLE.json`, the report part `out/SAMPLE.report.json` and the files of every part. A part that fails does not take the others with it. Every finding says how certain it is ([rules](docs/bericht.md)).
 
-## Plan
+In development, no release yet.
 
-- Wiederholungs-Expansionen (z. B. HTT, FMR1, C9orf72) gegen ExpansionHunter
-- mtDNA-Haplogruppe gegen Haplogrep 3, Y-Haplogruppe gegen Yleaf
-- Pharmakogene (CYP2D6 und andere) gegen Aldy
+## Where it stands
 
-## Lizenz
+1000 Genomes 30x, truth from the families, not from a tool ([validation](validation/README.md), tables in `validation/results/2026-12/`). Original tools on the same Mac and the same samples:
+
+| measure | loci-wgs | original |
+|---|---|---|
+| mtDNA: mother and child alike | 100 of 100 | Haplogrep 3: 100 of 100 |
+| Y: father and son alike | 49 of 49 | Yleaf: 47 of 49 |
+| Repeats: exact length fits the parents | 95.7 % | ExpansionHunter: 96.8 % |
+| Repeats: 95 % interval fits the parents | 99.0 % | ExpansionHunter: 98.7 % |
+| CYP2D6: fits / contradicts / ambiguous | 48 / 9 / 43 | Aldy: 72 / 24 / 4 |
+| Seconds per sample: mtDNA, Y, repeats, pharmacogenes | 2.6, 9.5, 0.46, 2.3 | 28.9, 29.2, 1.50, 81.7 |
+
+The other 19 pharmacogenes fit the parents in 99.4 % of 3,797 gene calls (3 of 3,800 not determined for lack of reads).
+
+Not reliable yet, and marked so in the output: duplications and hybrids of CYP2D6, the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP, ATXN3), the phase of distant variants (CYP2B6).
+
+## More
+
+- [How it works, step by step](docs/ablauf.html) (open in a browser; [deutsch](docs/ablauf.de.html))
+- [Manual](docs/README.md): commands, output, report part, run log, error codes, MCP server
+
+## Deutsch
+
+loci-wgs bestimmt aus einer BAM- oder CRAM-Datei die mtDNA- und Y-Haplogruppe, die Repeat-Längen an 31 Loci und die Stern-Allele von Pharmakogenen. `loci-wgs setup ORDNER` lädt einmal die Daten, `loci-wgs all` rechnet alles mit einem Aufruf. Die Ergebnisseite und der Berichtsteil sagen bei jeder Aussage, wie sicher sie ist. Noch kein Release. Nur für die Forschung.
+
+## License
 
 MIT. Research use only.

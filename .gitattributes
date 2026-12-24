@@ -1,0 +1,2 @@
+# text files with LF line ends on every platform (tests read docs/*.md and compare lines)
+* text=auto eol=lf

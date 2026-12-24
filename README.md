@@ -27,15 +27,15 @@ In development, no release yet.
 | Repeats: exact length fits the parents | 95.7 % | ExpansionHunter: 96.8 % |
 | Repeats: 95 % interval fits the parents | 99.0 % | ExpansionHunter: 98.7 % |
 | CYP2D6, version of 9 December: fits / contradicts / ambiguous | 48 / 9 / 43 | Aldy: 72 / 24 / 4 |
-| CYP2D6, current version: alleles fit the parents | 197 of 200 (check set 97 of 100) | not run on the check set |
-| CYP2D6, current version: alleles and copy number fit the parents | 193 of 200 (check set 96 of 100) | not run on the check set |
+| CYP2D6, current version: alleles fit the parents | 199 of 200 (check set 99 of 100) | not run on the check set |
+| CYP2D6, current version: alleles and copy number fit the parents | 196 of 200 (check set 98 of 100) | not run on the check set |
 | Seconds per sample: mtDNA, Y, repeats, pharmacogenes | 2.6, 9.5, 0.46, 2.3 | 28.9, 29.2, 1.50, 81.7 |
 
-The other 19 pharmacogenes fit the parents in 99.4 % of 3,797 gene calls (3 of 3,800 not determined for lack of reads).
+The other 19 pharmacogenes fit the parents in 99.5 % of 3,797 gene calls (3 of 3,800 not determined for lack of reads).
 
 RFC1 also names the unit of its reads, since only some (AAGGG and others) are linked to disease: 21 of 22 such units in a child are found in a parent.
 
-Not reliable yet, and marked so in the output: rare CYP2D6 hybrids other than *36 and *68, the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP), the phase of distant variants (CYP2B6).
+Not reliable yet, and marked so in the output: rare CYP2D6 hybrids other than *36 and *68 (*13 is noticed, without a diplotype that names it), CYP2D6 copy numbers that depth and bases leave open (6 of 599 samples), the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP), the phase of distant variants (CYP2B6).
 
 ## More
 

@@ -72,6 +72,9 @@ pub struct VariantCall {
     /// per allele the copies within 0.83 log10 units (95 %) of the best, the other allele kept
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci: Option<Vec<[u32; 2]>>,
+    /// the interval before a lost allele is allowed for (LOST_ALLELE_READS)
+    #[serde(skip)]
+    pub call_ci: Vec<[u32; 2]>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -603,6 +606,7 @@ fn genotype(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32
         flanking_copies: fl,
         lod,
         ci: None,
+        call_ci: vec![],
     }
 }
 
@@ -678,6 +682,19 @@ fn ctx_phase() -> bool {
 
 fn few_span() -> bool {
     std::env::var("LOCI_STR_FEW_SPAN").map(|v| v != "0").unwrap_or(true)
+}
+
+/// a homozygous call from 5 to 7 spanning reads keeps the other allele open as well when that is
+/// at least about what one allele of this length should give. Reads of an allele are lost
+/// together, so 0.5^n is too hopeful there: 1000G 200 trios, 6 of 113 families with such a call
+/// did not fit, against 0.3 % of those with 12 reads and more. With fewer reads than one allele
+/// should give (TBP, 35 GCA) the length itself keeps them few, and flanking reads speak for the
+/// second allele. LOCI_STR_LOST_ALLELE=0: up to 4 reads, as before
+const LOST_ALLELE_READS: u32 = 7;
+const LOST_ALLELE_SHARE: f64 = 0.9;
+
+fn lost_allele() -> bool {
+    std::env::var("LOCI_STR_LOST_ALLELE").map(|v| v != "0").unwrap_or(true)
 }
 
 /// LOCI_STR_CI_ALL=0 takes the 95 % interval only over the allowed lengths, as before
@@ -933,21 +950,26 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
     // allow (1000G FMR1, 4 spanning reads of 30 CGG in HG02785 whose mother is 29/29; 162 of
     // 21846 diploid calls, RFC1 67, TBP 46)
     let n_hom = g.first().and_then(|a| sp.get(a)).copied().unwrap_or(0);
-    let thr = if few_span() && g.len() == 2 && g[0] == g[1] && 0.5f64.powi(n_hom as i32) >= 0.05 { 0.83 + n_hom as f64 * 2f64.log10() } else { 0.83 };
-    let mut ci: Vec<[u32; 2]> = (0..g.len())
-        .map(|i| {
-            let inside: Vec<u32> = ci_over
-                .iter()
-                .copied()
-                .filter(|&l| {
-                    let mut h = g.clone();
-                    h[i] = l;
-                    ll(&h) >= best.0 - thr
-                })
-                .collect();
-            [inside.first().copied().unwrap_or(g[i]).min(g[i]), inside.last().copied().unwrap_or(g[i]).max(g[i])]
-        })
-        .collect();
+    let hom = few_span() && g.len() == 2 && g[0] == g[1];
+    let open = 0.83 + n_hom as f64 * 2f64.log10();
+    let thr = if hom && 0.5f64.powi(n_hom as i32) >= 0.05 { open } else { 0.83 };
+    let interval = |thr: f64| -> Vec<[u32; 2]> {
+        (0..g.len())
+            .map(|i| {
+                let inside: Vec<u32> = ci_over
+                    .iter()
+                    .copied()
+                    .filter(|&l| {
+                        let mut h = g.clone();
+                        h[i] = l;
+                        ll(&h) >= best.0 - thr
+                    })
+                    .collect();
+                [inside.first().copied().unwrap_or(g[i]).min(g[i]), inside.last().copied().unwrap_or(g[i]).max(g[i])]
+            })
+            .collect()
+    };
+    let mut ci = interval(thr);
     // both alleles together: with two long alleles no read tells how the reads inside the repeat
     // divide between them, so one can be longer as far as the other is shorter
     if ci_both() && irr > 0 && ci.len() == 2 {
@@ -955,6 +977,14 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
             for i in 0..2 {
                 ci[i] = [ci[i][0].min(p[i]), ci[i][1].max(p[i])];
             }
+        }
+    }
+    // the interval of a lost allele is for the reader; which stretches of a split repeat add up
+    // is still judged by the narrow one (1000G FMR1 30/30 became 21/31 with it)
+    let call_ci = ci.clone();
+    if hom && lost_allele() && thr < open && n_hom <= LOST_ALLELE_READS && n_hom as f64 >= LOST_ALLELE_SHARE * dens * pos[g[0] as usize].spanning {
+        for (c, w) in ci.iter_mut().zip(interval(open)) {
+            *c = [c[0].min(w[0]), c[1].max(w[1])];
         }
     }
     let evidence = if g.iter().all(|a| sp.get(a).is_some_and(|&n| n > 0)) {
@@ -982,6 +1012,7 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
         flanking_copies: fl,
         lod,
         ci: Some(ci),
+        call_ci,
     }
 }
 
@@ -1202,7 +1233,8 @@ fn split_call(l: &catalog::Locus, sub: &catalog::Locus, ev: &Evidence, ploidy: u
     // a stretch can take a length no read shows (1000G HG04198: 9/25 GCA in the middle stretch,
     // 9 in all 37 reads that pass it); a sum outside the interval of the whole repeat keeps the
     // call of the whole repeat (1000G 200 trios: 4 lost instead of 10, 24 won)
-    if let Some(w) = &v.ci {
+    if v.ci.is_some() {
+        let w = &v.call_ci;
         let lo = w.iter().map(|x| x[0]).min().unwrap_or(0);
         let hi = w.iter().map(|x| x[1]).max().unwrap_or(0);
         if g.iter().any(|&x| x < lo || x > hi) {
@@ -1656,6 +1688,16 @@ mod tests {
         assert_eq!(v.genotype, vec![30, 30]);
         let ci = v.ci.unwrap();
         assert!(ci.iter().any(|c| c[0] <= 29), "{ci:?}");
+        // the other allele can be lost with 6 reads as well: open for the reader, not for the call
+        let call = |n: usize, dens: f64| genotype_pos("FMR1", b"CGG", 30, &vec![30; n], &bounds, &[], 0, 2, 150, 0, dens);
+        let v = call(6, 4.0 / 98.0);
+        assert_eq!(v.genotype, vec![30, 30]);
+        assert!(v.ci.as_ref().unwrap()[0][0] <= 29 && v.call_ci[0][0] == 30, "{:?} {:?}", v.ci, v.call_ci);
+        // not where one allele alone should give more, and not with 8
+        let v = call(6, 15.0 / 98.0);
+        assert_eq!(v.ci.as_ref(), Some(&v.call_ci));
+        let v = call(8, 4.0 / 98.0);
+        assert_eq!(v.ci.as_ref(), Some(&v.call_ci));
     }
 
     #[test]

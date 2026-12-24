@@ -15,10 +15,10 @@ pub fn hex(data: &[u8]) -> String {
         tail.push(0);
     }
     tail.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
-    for b in data.chunks_exact(64).chain(tail.chunks_exact(64)) {
+    for b in data.as_chunks::<64>().0.iter().chain(tail.as_chunks::<64>().0) {
         let mut w = [0u32; 64];
-        for (i, c) in b.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+        for (i, c) in b.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*c);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

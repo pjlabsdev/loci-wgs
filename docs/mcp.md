@@ -4,7 +4,7 @@
 
 ## run_start
 
-Starts a run. `part` (mt, y, repeats or pgx), `input` (BAM/CRAM), `prefix`, `tree` (mt: tree folder; y: tree.json; pgx: folder of the allele definitions), `markers` (y: marker list), optional `reference` (needed for CRAM and for repeats), `catalog` and `sex` (repeats), `genes` (pgx), `threads`, `trace`. Returns a `run_id`.
+Starts a run. `part` (all, mt, y, repeats or pgx), `input` (BAM/CRAM), `prefix`, `data` (all: the folder of `loci-wgs setup`), `tree` (mt: tree folder; y: tree.json; pgx: folder of the allele definitions), `markers` (y: marker list), optional `reference` (needed for CRAM and for all, repeats and pgx), `catalog` and `sex` (repeats), `genes` (pgx), `threads`, `trace`. Returns a `run_id`.
 
 ## run_status
 
@@ -16,7 +16,7 @@ Stops a run this server started. Partial files stay. The only changing action.
 
 ## result_read
 
-The result `PREFIX.mt.json`, `PREFIX.y.json`, `PREFIX.repeats.json` or `PREFIX.pgx.json` (`part`).
+`part` all: the [report part](bericht.md) `PREFIX.report.json`. Otherwise the result `PREFIX.mt.json`, `PREFIX.y.json`, `PREFIX.repeats.json` or `PREFIX.pgx.json` (`part`).
 
 ## log_read
 

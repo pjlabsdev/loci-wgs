@@ -20,6 +20,8 @@ pub const CODES: &[Code] = &[
     Code { code: "LO-E030", what: "tree or marker data missing", cause: "the folder of the mtDNA tree (tree.xml, weights.txt, rcrs.fasta) or the Y tree and marker list cannot be read", fix: "download the data as described in docs/daten.md and give their paths" },
     Code { code: "LO-E031", what: "too few reads", cause: "chrM has (almost) no usable reads, or chrY has none (a sample without Y chromosome)", fix: "give whole-genome reads; for women the Y part reports no haplogroup" },
     Code { code: "LO-E032", what: "allele definitions missing", cause: "the folder given with --defs holds no readable PharmCAT allele definition files (GENE_translation.json)", fix: "download the definition files as described in docs/daten.md and give the folder" },
+    Code { code: "LO-E033", what: "download failed", cause: "no network, a proxy that refuses the address, or a file that differs from its checksum", fix: "run loci-wgs setup DIR again (finished files are kept), or load the files by hand from the addresses loci-wgs setup DIR --check lists" },
+    Code { code: "LO-E034", what: "data folder incomplete", cause: "the folder given with --data lacks trees, marker lists or allele definitions, or holds those of another version", fix: "run loci-wgs setup DIR once with the same folder" },
     Code { code: "LO-E099", what: "internal error", cause: "a state the program does not expect (a bug)", fix: "send the diagnostic package (loci-wgs diag PREFIX) with a description to the issue tracker" },
 ];
 
@@ -30,7 +32,8 @@ pub fn find(code: &str) -> Option<&'static Code> {
     CODES.iter().find(|c| c.code == code)
 }
 
-/// end the run: message on stderr with the code and what to do, event in the run log, exit code 1
+/// end the run: message on stderr with the code and what to do, event in the run log, exit code 1 (2 for a
+/// wrong command line)
 pub fn fail(code: &str, msg: &str) -> ! {
     let c = find(code);
     eprintln!("error {code}: {msg}");
@@ -39,7 +42,7 @@ pub fn fail(code: &str, msg: &str) -> ! {
     }
     crate::runlog::error(code, msg);
     crate::runlog::finish(false, vec![]);
-    std::process::exit(1);
+    std::process::exit(if code == "LO-E001" { 2 } else { 1 });
 }
 
 /// panics become LO-E099 with their place in the code, in the log and on stderr

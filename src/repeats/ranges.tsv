@@ -1,0 +1,32 @@
+# reference ranges of the repeats, in copies of the unit as loci-wgs counts them: variant id, highest normal length, lowest length reported with the disease, inheritance, disease (English), disease (German)
+# source: variant catalog of str-analysis (Broad Institute, commit f00a0aa49e67f6d6988396301677c6cfac306983, variant_catalog_without_offtargets.GRCh38.json, fields NormalMax and PathogenicMin); of two diseases of one repeat the lower limit
+# ATXN1 differs: the catalog gives 35/39 for repeats without CAT interruption; interrupted ones are normal up to 44 and loci-wgs counts the interruptions as copies, so 36-44 stays open here
+# left out: RFC1 (the disease depends on the motif, which loci-wgs does not tell apart), NIPA1 (a risk factor, no disease range), NOTCH2NL (not in that catalog)
+AFF2	39	200	XR	intellectual disability FRAXE	Intelligenzminderung FRAXE
+AR	34	38	XR	spinal and bulbar muscular atrophy (Kennedy disease)	spinobulbäre Muskelatrophie (Kennedy-Krankheit)
+ATN1	35	48	AD	dentatorubral-pallidoluysian atrophy	dentatorubro-pallidoluysiane Atrophie
+ATXN1	35	45	AD	spinocerebellar ataxia 1	spinozerebelläre Ataxie 1
+ATXN10	32	800	AD	spinocerebellar ataxia 10	spinozerebelläre Ataxie 10
+ATXN2	28	35	AD	spinocerebellar ataxia 2	spinozerebelläre Ataxie 2
+ATXN3	44	60	AD	spinocerebellar ataxia 3	spinozerebelläre Ataxie 3
+ATXN7	27	37	AD	spinocerebellar ataxia 7	spinozerebelläre Ataxie 7
+ATXN8OS	50	71	AD	spinocerebellar ataxia 8	spinozerebelläre Ataxie 8
+C9ORF72	23	31	AD	amyotrophic lateral sclerosis / frontotemporal dementia	amyotrophe Lateralsklerose / frontotemporale Demenz
+CACNA1A	18	21	AD	spinocerebellar ataxia 6	spinozerebelläre Ataxie 6
+CBL	79	101	AD	fragile site FRA11B (Jacobsen syndrome)	fragile Stelle FRA11B (Jacobsen-Syndrom)
+CNBP	26	75	AD	myotonic dystrophy 2	myotone Dystrophie 2
+CSTB	3	30	AR	progressive myoclonic epilepsy 1	progressive Myoklonusepilepsie 1
+DIP2B	23	273	AD	intellectual disability FRA12A	Intelligenzminderung FRA12A
+DMPK	34	50	AD	myotonic dystrophy 1	myotone Dystrophie 1
+FMR1	44	55	XD	fragile X premutation (from 201 fragile X syndrome)	Fragiles-X-Prämutation (ab 201 Fragiles-X-Syndrom)
+FXN	33	56	AR	Friedreich ataxia	Friedreich-Ataxie
+GIPC1	32	73	AD	oculopharyngodistal myopathy 2	okulopharyngodistale Myopathie 2
+GLS	38	680	AR	glutaminase deficiency	Glutaminase-Mangel
+HTT	26	36	AD	Huntington disease	Huntington-Krankheit
+JPH3	28	40	AD	Huntington disease-like 2	Huntington-ähnliche Krankheit 2
+NOP56	14	650	AD	spinocerebellar ataxia 36	spinozerebelläre Ataxie 36
+PABPN1	6	7	AD	oculopharyngeal muscular dystrophy	okulopharyngeale Muskeldystrophie
+PHOX2B	20	26	AD	congenital central hypoventilation syndrome	kongenitales zentrales Hypoventilationssyndrom
+PPP2R2B	32	51	AD	spinocerebellar ataxia 12	spinozerebelläre Ataxie 12
+TBP	40	49	AD	spinocerebellar ataxia 17	spinozerebelläre Ataxie 17
+TCF4	39	50	AD	Fuchs endothelial corneal dystrophy 3	Fuchs-Endotheldystrophie 3

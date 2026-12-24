@@ -4,10 +4,13 @@ use lociwgs::errors::{fail, install_panic_hook};
 use lociwgs::{mt, pileup::Filters, runlog, y};
 use serde_json::json;
 
-const USAGE: &str = "loci-wgs mt INPUT.bam|INPUT.cram TREE_DIR OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
+const USAGE: &str = "loci-wgs setup DATA_DIR [--check]
+  loci-wgs all INPUT.bam|INPUT.cram OUTPREFIX --ref REF.fa --data DATA_DIR [--sex male|female] [--parts mt,y,repeats,pgx] [-t N]
+  loci-wgs mt INPUT.bam|INPUT.cram TREE_DIR OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
   loci-wgs y INPUT.bam|INPUT.cram TREE.json POSITIONS.txt OUTPREFIX [--ref REF.fa] [-t N] [--min-mapq N] [--min-baseq N]
   loci-wgs repeats INPUT.bam|INPUT.cram OUTPREFIX --ref REF.fa [--catalog CATALOG.json] [--sex male|female] [-t N]
   loci-wgs pgx INPUT.bam|INPUT.cram DEFS_DIR OUTPREFIX --ref REF.fa [--genes CYP2C19,CYP2C9] [-t N]
+  loci-wgs report PREFIX [--text de|en]
   loci-wgs html PREFIX
   loci-wgs diag PREFIX
   loci-wgs mcp   (MCP server on stdio)";
@@ -17,6 +20,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("--version") | Some("-V") => println!("loci-wgs {}", env!("CARGO_PKG_VERSION")),
+        Some("setup") => lociwgs::setup::run(&args[1..]),
+        Some("all") => lociwgs::all::run(&args[1..]),
+        Some("report") => lociwgs::report::run(&args[1..]),
         Some("mt") => run_mt(&args[1..]),
         Some("y") => run_y(&args[1..]),
         Some("repeats") => run_repeats(&args[1..]),
@@ -26,7 +32,7 @@ fn main() {
         Some("mcp") => lociwgs::mcp::run(),
         _ => {
             eprintln!("loci-wgs {}\nusage:\n  {USAGE}", env!("CARGO_PKG_VERSION"));
-            std::process::exit(1);
+            std::process::exit(2);
         }
     }
 }
@@ -86,6 +92,9 @@ fn write(path: &str, text: &str) -> String {
 
 /// the result page with both parts as far as they exist; a failure costs the page, not the result
 fn page(prefix: &str, out: &mut Vec<String>) {
+    if std::env::var("LOCI_PAGE").is_ok_and(|v| v == "0") {
+        return;
+    }
     match lociwgs::html::write(prefix) {
         Ok(p) => out.push(p),
         Err(e) => runlog::warn("html", &e),

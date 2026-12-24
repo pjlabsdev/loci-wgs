@@ -1,6 +1,12 @@
 # Data
 
-loci-wgs ships no trees or marker lists: they have their own terms and are downloaded once by the user.
+loci-wgs ships no trees or marker lists: they have their own terms and are downloaded once by the user. One command does it:
+
+```
+loci-wgs setup DATA_DIR
+```
+
+It fetches 44 files (24 MB) from the GitHub repositories named below, each at a fixed commit and checked by its SHA-256 (`src/data_files.tsv`), so that every computer works with the same data. `DATA_DIR/loci-data.tsv` lists what was stored. The rest of this page says where each file comes from and how to get it by hand.
 
 ## mtDNA: PhyloTree 17.2 (rCRS)
 
@@ -26,7 +32,7 @@ Sources: YFull tree; Ralf A. et al. (2018) Yleaf.
 
 ## Repeats: ExpansionHunter variant catalog
 
-Built in (`src/repeats/catalog_grch38.json`, the GRCh38 catalog of ExpansionHunter, Apache License 2.0, Illumina). Another catalog in the same JSON format can be given with `--catalog`. Source: Dolzhenko E. et al. (2019) ExpansionHunter.
+Built in (`src/repeats/catalog_grch38.json`, the GRCh38 catalog of ExpansionHunter, Apache License 2.0, Illumina). Another catalog in the same JSON format can be given with `--catalog`. The normal and disease ranges of 28 loci (`src/repeats/ranges.tsv`) come from the variant catalog of the Broad Institute (str-analysis, commit f00a0aa4, with its references to STRchive, GeneReviews and gnomAD); for ATXN1 the normal range ends at 35 and the disease range starts at 45, because CAT interruptions, which loci-wgs does not report, decide in between. RFC1, NIPA1 and NOTCH2NL have no range here and are not assessed. Source: Dolzhenko E. et al. (2019) ExpansionHunter.
 
 ## Pharmacogenes: PharmCAT allele definitions
 
@@ -39,4 +45,4 @@ for g in ABCG2 CACNA1S CFTR CYP2B6 CYP2C19 CYP2C9 CYP3A4 CYP3A5 CYP4F2 DPYD G6PD
 done
 ```
 
-Give the folder as `DEFS_DIR`. Sources: Sangkuhl K. et al. (2020) PharmCAT; CPIC; PharmVar.
+Give the folder as `DEFS_DIR`. The phenotypes come from `phenotype/GENE.json` of the same repository; `setup` stores them as `pgx/phenotype/GENE.tsv`. Sources: Sangkuhl K. et al. (2020) PharmCAT; CPIC; PharmVar.

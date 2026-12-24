@@ -20,7 +20,7 @@ fn links_resolve_and_commands_documented() {
     }
     // Windows checks the files out with CRLF line ends
     let cmds = std::fs::read_to_string(dir.join("befehle.md")).unwrap().replace("\r\n", "\n");
-    for c in ["mt", "y", "repeats", "html", "diag", "mcp"] {
+    for c in ["setup", "all", "mt", "y", "repeats", "pgx", "report", "html", "diag", "mcp"] {
         assert!(cmds.contains(&format!("## loci-wgs {c}\n")), "command {c} without section in docs/befehle.md");
     }
 }

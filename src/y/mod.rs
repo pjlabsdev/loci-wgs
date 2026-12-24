@@ -157,6 +157,14 @@ pub fn find_contig(h: &input::Header) -> Result<String, Fail> {
     Err(("LO-E019", "no chrY contig in the header".into()))
 }
 
+/// share of the markers with enough reads below which the sample counts as having no Y chromosome
+pub const MIN_COVERED: f64 = 0.1;
+
+/// LOCI_Y_ABSENT=0: a haplogroup from any derived marker, as before
+fn y_absent() -> bool {
+    std::env::var("LOCI_Y_ABSENT").map(|v| v != "0").unwrap_or(true)
+}
+
 pub fn run(input: &str, reference: Option<&str>, tree: &YTree, filters: &Filters, par: &YParams, threads: usize) -> Result<YResult, Fail> {
     let h = input::header(input, reference).map_err(|e| input::fail_code(input, reference, e))?;
     let contig = find_contig(&h)?;
@@ -215,8 +223,16 @@ pub fn run(input: &str, reference: Option<&str>, tree: &YTree, filters: &Filters
         hits.push(YHit { haplogroup: tree.names[i].clone(), score: 0.5 * s1 + 0.5 * s2, derived_on_path: sd[i], ancestral_on_path: sa[i], derived_all: all, depth: tree.depth[i] });
     }
     hits.sort_by(|x, y| y.score.partial_cmp(&x.score).unwrap_or(std::cmp::Ordering::Equal).then(y.depth.cmp(&x.depth)).then(x.haplogroup.cmp(&y.haplogroup)));
+    // without a Y chromosome a few reads of chrX and of the autosomes still land on chrY and show
+    // a derived allele here and there (1000G 30x: women 1 % of the markers covered and 18-23
+    // derived ones, which named a haplogroup with score 0.54-0.58; 174 men 98.8 % and more)
+    let absent = y_absent() && (cov as f64) < MIN_COVERED * tree.markers.len() as f64;
+    if absent {
+        hits.clear();
+    }
     let best = hits.first().cloned();
     match &best {
+        None if absent => runlog::decision("y_classify", "haplogroup", "none", "too few markers covered: no Y chromosome, or far too few reads", json!({"markers_covered": cov, "markers": tree.markers.len(), "needed_share": MIN_COVERED})),
         Some(b) => runlog::decision("y_classify", "haplogroup", &b.haplogroup, "highest score; ties go to the deeper node", json!({"score": b.score, "derived_on_path": b.derived_on_path, "ancestral_on_path": b.ancestral_on_path, "derived_all": b.derived_all, "second": hits.get(1).map(|h| &h.haplogroup), "second_score": hits.get(1).map(|h| h.score)})),
         None => runlog::decision("y_classify", "haplogroup", "none", "no derived Y marker (sample without Y chromosome or too few reads)", json!({"markers_covered": cov})),
     }

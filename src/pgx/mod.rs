@@ -6,6 +6,7 @@
 
 pub mod cyp2d6;
 pub mod defs;
+pub mod phenotype;
 
 use crate::input::{self, Region, FLAG_DUP, FLAG_QCFAIL, FLAG_SECONDARY, FLAG_SUPPL};
 use crate::runlog;
@@ -156,6 +157,9 @@ pub struct GeneCall {
     /// CYP2D6: copies from depth and from the CYP2D6/CYP2D7 base shares (LOCI_PGX_CYP2D6_CN)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_number: Option<cyp2d6::CopyNumber>,
+    /// phenotype after CPIC, when the folder of the definitions holds the tables (`phenotype/`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phenotype: Option<phenotype::Phenotype>,
 }
 
 #[derive(Serialize)]
@@ -215,6 +219,11 @@ fn segment(pos: usize, cigar: &[(Kind, usize)], seq: &[u8], start: usize, end: u
         s?
     };
     (aligned_start <= start && r >= end).then_some(out)
+}
+
+/// reference bases an alignment covers
+fn ref_span(cigar: &[(Kind, usize)]) -> usize {
+    cigar.iter().filter(|(k, _)| matches!(k, Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch | Kind::Deletion | Kind::Skip)).map(|x| x.1).sum()
 }
 
 fn edit(a: &[u8], b: &[u8]) -> usize {
@@ -278,6 +287,11 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
     let mut obs = vec![];
     // per read pair the allele it shows at each position
     let mut frag: std::collections::BTreeMap<&[u8], Vec<(usize, usize)>> = std::collections::BTreeMap::new();
+    // only the reads that reach over a position are looked at (RYR1: 345 positions, 60,000 reads):
+    // reads come in order of their start, so those too far left are skipped by bisection
+    let ends: Vec<usize> = reads.iter().map(|(p, cig, _, _)| p + ref_span(cig)).collect();
+    let longest = reads.iter().zip(&ends).map(|(r, e)| e - r.0).max().unwrap_or(0);
+    let sorted = reads.windows(2).all(|w| w[0].0 <= w[1].0);
     for (vi, v) in g.variants.iter().enumerate() {
         let p0 = v.pos - 1;
         let rl = v.alleles[0].len();
@@ -287,8 +301,15 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
             let left = &refwin[s - wstart..p0 - wstart];
             let right = &refwin[p0 + rl - wstart..e - wstart];
             let cands: Vec<Vec<u8>> = v.alleles.iter().map(|a| [left, a.as_bytes(), right].concat()).collect();
-            for (pos, cig, seq, qn) in reads {
+            let from = if sorted { reads.partition_point(|r| r.0 + longest < e) } else { 0 };
+            for ((pos, cig, seq, qn), &end) in reads[from..].iter().zip(&ends[from..]) {
                 if *pos > s {
+                    if sorted {
+                        break;
+                    }
+                    continue;
+                }
+                if end < e {
                     continue;
                 }
                 if let Some(seg) = segment(*pos, cig, seq, s, e) {
@@ -502,6 +523,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         low_coverage: low,
         variants,
         copy_number: None,
+        phenotype: None,
     }
 }
 
@@ -591,6 +613,8 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
                 c.unexplained.clear();
             }
         }
+        // a duplicated or hybrid CYP2D6 is not named yet, so its phenotype stays open
+        c.phenotype = if cn.as_ref().is_some_and(|n| n.cyp2d6 > 2) { None } else { phenotype::Table::load(o.defs, &g.name).map(|t| if c.combination { t.of_variants(&c.diplotype) } else { t.of(&c.diplotype, &c.equal) }) };
         c.copy_number = cn;
         runlog::trace(&g.name, "diplotype", json!({"diplotype": c.diplotype, "lod": c.lod, "equal": c.equal, "unexplained": c.unexplained}));
         if !c.equal.is_empty() {

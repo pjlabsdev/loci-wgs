@@ -54,3 +54,5 @@ Pharmacogenes: `consistent` counts genes whose diplotype the parents can pass on
 ## Results
 
 `results/2026-12/`: `mt.tsv`, `y.tsv`, `repeats.tsv` (`repeats_loci.tsv` per locus) `pgx.tsv` (`pgx_genes.tsv` per gene) and `pgx_cyp2d6.tsv` of the current version. Proportions carry their 95 % interval after Wilson.
+
+`comparison.tsv` holds the runs against Haplogrep 3, Yleaf, ExpansionHunter and Aldy on one Mac (Apple M5, 16 GB, one thread, idle; time as the median of 10 samples run three times), with the loci-wgs commit measured.

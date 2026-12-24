@@ -211,6 +211,8 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_PGX_CYP2D6_CN", "1 (0: CYP2D6 as two copies; 1: copies from depth and CYP2D6/CYP2D7 base shares, one copy = *5)"),
     ("LOCI_PGX_PARALOG", "1 (0: the CYP2D7 base at a CYP2D6/CYP2D7 difference costs the read error 2 %; 1: 15 %)"),
     ("LOCI_PGX_PRIOR", "1 (0: among diplotypes that explain the reads equally the more specific first; 1: the one of the more common alleles, counts from 1000 Genomes)"),
+    ("LOCI_Y_ABSENT", "1 (0: a Y haplogroup from any derived marker; 1: none when under 10 % of the markers are covered, as in women)"),
+    ("LOCI_PAGE", "1 (0: mt, y, repeats and pgx do not write PREFIX.html; loci-wgs all writes it once at the end)"),
     ("LOCI_STR_POS", "unset (0: repeat genotypes from the spanning reads first, without the read-position model)"),
 ];
 
@@ -247,18 +249,18 @@ pub fn finish(ok: bool, outputs: Vec<String>) {
 /// no reads, for a bug report
 pub fn diag(args: &[String]) {
     let Some(prefix) = args.first() else { crate::errors::fail("LO-E001", "usage: loci-wgs diag PREFIX") };
-    let prefix = prefix.trim_end_matches(".json").trim_end_matches(".log.jsonl").trim_end_matches(".mt").trim_end_matches(".y");
+    let prefix = prefix.trim_end_matches(".json").trim_end_matches(".log.jsonl").trim_end_matches(".mt").trim_end_matches(".y").trim_end_matches(".repeats").trim_end_matches(".pgx");
     let mut files: Vec<(String, Vec<u8>)> = vec![];
-    // the logs of both parts, as far as they were run
-    for part in ["mt", "y"] {
+    // the logs of all parts, as far as they were run, and the one of `loci-wgs all`
+    for part in ["", ".mt", ".y", ".repeats", ".pgx"] {
         for ext in ["log.jsonl", "log.txt"] {
-            if let Ok(b) = std::fs::read(format!("{prefix}.{part}.{ext}")) {
-                files.push((format!("diag.{part}.{ext}"), b));
+            if let Ok(b) = std::fs::read(format!("{prefix}{part}.{ext}")) {
+                files.push((format!("diag{part}.{ext}"), b));
             }
         }
     }
     if files.is_empty() {
-        crate::errors::fail("LO-E021", &format!("{prefix}.mt.log.jsonl, {prefix}.y.log.jsonl: no run log found"));
+        crate::errors::fail("LO-E021", &format!("{prefix}.*.log.jsonl: no run log found"));
     }
     let ver = format!("loci-wgs {}\ncommit {}\nos {} {}\n", env!("CARGO_PKG_VERSION"), option_env!("LOCI_WGS_COMMIT").unwrap_or("unknown"), std::env::consts::OS, std::env::consts::ARCH);
     files.push(("version.txt".into(), ver.into_bytes()));

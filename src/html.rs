@@ -491,6 +491,8 @@ pub struct Data {
     pub rep_log: Vec<Value>,
     pub pgx: Option<Value>,
     pub pgx_log: Vec<Value>,
+    /// the report part of the same results
+    pub report: Option<Value>,
 }
 
 fn header_of(log: &[Value]) -> Option<&Value> {
@@ -601,6 +603,10 @@ fn one(d: &Data, de: bool) -> String {
     }
     o.push_str("</div>\n");
 
+    if let Some(r) = &d.report {
+        o.push_str(&assessment(r, de));
+    }
+
     if let Some(m) = &d.mt {
         let hp = &m["haplogroup"];
         o.push_str(&format!(
@@ -680,9 +686,9 @@ fn one(d: &Data, de: bool) -> String {
             t("95-%-Intervall", "95 % interval"),
             t("Referenz", "reference"),
             if de {
-                format!("Figure 4: Kopien der Repeat-Einheit je Allel an den {} Repeats des Katalogs ({}), Wurzel-Achse. Ein Allel nur aus Reads mit einer Flanke (Evidenz flanking) ist länger als die Reads und hat ein weites Intervall. Keine Bewertung als normal oder krankhaft. Quelle: PREFIX.repeats.json (genotype, ci, reference_copies).", r["loci"].as_array().map(|l| l.iter().map(|x| list(&x["variants"]).len()).sum::<usize>()).unwrap_or(0), esc(&val(&r["catalog"])))
+                format!("Figure 4: Kopien der Repeat-Einheit je Allel an den {} Repeats des Katalogs ({}), Wurzel-Achse. Ein Allel nur aus Reads mit einer Flanke (Evidenz flanking) ist länger als die Reads und hat ein weites Intervall. Einordnung oben unter Kernaussagen. Quelle: PREFIX.repeats.json (genotype, ci, reference_copies).", r["loci"].as_array().map(|l| l.iter().map(|x| list(&x["variants"]).len()).sum::<usize>()).unwrap_or(0), esc(&val(&r["catalog"])))
             } else {
-                format!("Figure 4: Copies of the repeat unit per allele at the {} repeats of the catalog ({}), square-root axis. An allele from reads with one flank only (evidence flanking) is longer than the reads and has a wide interval. No assessment as normal or pathogenic. Source: PREFIX.repeats.json (genotype, ci, reference_copies).", r["loci"].as_array().map(|l| l.iter().map(|x| list(&x["variants"]).len()).sum::<usize>()).unwrap_or(0), esc(&val(&r["catalog"])))
+                format!("Figure 4: Copies of the repeat unit per allele at the {} repeats of the catalog ({}), square-root axis. An allele from reads with one flank only (evidence flanking) is longer than the reads and has a wide interval. Assessment above under key findings. Source: PREFIX.repeats.json (genotype, ci, reference_copies).", r["loci"].as_array().map(|l| l.iter().map(|x| list(&x["variants"]).len()).sum::<usize>()).unwrap_or(0), esc(&val(&r["catalog"])))
             }
         ));
     }
@@ -696,9 +702,9 @@ fn one(d: &Data, de: bool) -> String {
             t("eine Kopie", "one copy"),
             t("untersuchte Stelle", "position looked at"),
             if de {
-                format!("Figure 5: Die {n} Gene mit ihren Stellen aus den Allel-Definitionen (Strich), Lage im Gen von der ersten bis zur letzten Stelle. Kreise: von der Referenz abweichende Allele dieser Probe. Rechts der Diplotyp (Sternallele); Gene mit Kombination (DPYD) nennen die Varianten. Keine Aussage zur Medikamentenwirkung. Quelle: PREFIX.pgx.json (genes, variants).")
+                format!("Figure 5: Die {n} Gene mit ihren Stellen aus den Allel-Definitionen (Strich), Lage im Gen von der ersten bis zur letzten Stelle. Kreise: von der Referenz abweichende Allele dieser Probe. Rechts der Diplotyp (Sternallele); Gene mit Kombination (DPYD) nennen die Varianten. Phänotyp und betroffene Wirkstoffe oben unter Kernaussagen. Quelle: PREFIX.pgx.json (genes, variants).")
             } else {
-                format!("Figure 5: The {n} genes with their positions from the allele definitions (tick), placed from the first to the last position. Circles: alleles of this sample that differ from the reference. On the right the diplotype (star alleles); genes reported as combinations (DPYD) name the variants. No statement on drug response. Source: PREFIX.pgx.json (genes, variants).")
+                format!("Figure 5: The {n} genes with their positions from the allele definitions (tick), placed from the first to the last position. Circles: alleles of this sample that differ from the reference. On the right the diplotype (star alleles); genes reported as combinations (DPYD) name the variants. Phenotype and drugs concerned above under key findings. Source: PREFIX.pgx.json (genes, variants).")
             }
         ));
     }
@@ -712,6 +718,42 @@ fn one(d: &Data, de: bool) -> String {
         ),
         t("Nur für die Forschung. Eine Haplogruppe beschreibt die mütterliche oder väterliche Linie, nicht die Herkunft eines Menschen als Ganzes.", "Research use only. A haplogroup describes the maternal or paternal line, not the ancestry of a person as a whole.")
     ));
+    o
+}
+
+/// what the results say and how certain each statement is, from the report part (the same texts)
+fn assessment(r: &Value, de: bool) -> String {
+    let t = |a: &'static str, b: &'static str| if de { a } else { b };
+    let m = val(&r["messages"][if de { "de" } else { "en" }]);
+    let say = |x: &Value| esc(&crate::report::resolve(&m, x));
+    let level = |f: &Value| f["certainty"]["level"].as_str().map(|l| if l == "none" { "open" } else if l == "partial" { "partial" } else { "certain" }).unwrap_or("open");
+    let mut o = format!(
+        "<h2>{}</h2>\n<div class=\"keys\"><span><i class=\"lv certain\"></i>{}</span><span><i class=\"lv partial\"></i>{}</span><span><i class=\"lv open\"></i>{}</span></div>\n<div class=\"panel\"><ul class=\"find\">",
+        t("Kernaussagen und wie sicher sie sind", "Key findings and how certain they are"),
+        t("gesichert", "supported"),
+        t("mit Vorbehalt", "with reservation"),
+        t("nicht sicher bestimmt", "not determined with certainty")
+    );
+    let f = list(&r["findings"]);
+    // what needs attention first, in the order of the parts otherwise
+    for want in ["open", "partial", "certain"] {
+        for x in f.iter().filter(|x| level(x) == want) {
+            let word = match want { "open" => t("nicht sicher bestimmt", "not determined with certainty"), "partial" => t("mit Vorbehalt", "with reservation"), _ => t("gesichert", "supported") };
+            o.push_str(&format!("<li><i class=\"lv {want}\" role=\"img\" aria-label=\"{word}\"></i>{}", say(&x["text"])));
+            if x["certainty"]["text"].is_object() {
+                o.push_str(&format!("<span class=\"full\">{}</span>", say(&x["certainty"]["text"])));
+            }
+            if x["meaning"].is_object() {
+                o.push_str(&format!("<span class=\"full\">{}</span>", say(&x["meaning"]["text"])));
+            }
+            o.push_str("</li>");
+        }
+    }
+    o.push_str(&format!("</ul></div>\n<h2>{}</h2>\n<div class=\"panel prose\"><ul>", t("Grenzen", "Limits")));
+    for l in list(&r["limits"]) {
+        o.push_str(&format!("<li>{}</li>", say(&l["text"])));
+    }
+    o.push_str("</ul></div>\n");
     o
 }
 
@@ -929,6 +971,7 @@ fn details_tab(d: &Data, de: bool) -> String {
 }
 
 const EXTRA_CSS: &str = "
+.lv.open{background:none;border:2px solid var(--warn)}.keys i.lv{border-radius:50%;width:8px;height:8px;margin-right:8px;vertical-align:1px}ul.find .full{margin-left:18px}
 svg .axl{stroke:var(--soft-fg);stroke-width:1}
 svg .vp{stroke:var(--acc);stroke-width:2.2}svg .vh{fill:var(--f4)}svg .vm{fill:var(--surface);stroke:var(--soft-fg);stroke-width:1.4}
 svg .dep{fill:color-mix(in srgb,var(--soft-fg) 22%,var(--surface));stroke:var(--soft-fg);stroke-width:1}
@@ -967,7 +1010,7 @@ fn read_log(p: &str) -> Vec<Value> {
     std::fs::read_to_string(p).map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
 }
 
-/// write PREFIX.html from the results of both parts, as far as they exist
+/// write PREFIX.html from the results of all parts, as far as they exist
 pub fn write(prefix: &str) -> Result<String, String> {
     let d = Data {
         sample: std::path::Path::new(prefix).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
@@ -979,6 +1022,7 @@ pub fn write(prefix: &str) -> Result<String, String> {
         rep_log: read_log(&format!("{prefix}.repeats.log.jsonl")),
         pgx: read_json(&format!("{prefix}.pgx.json")),
         pgx_log: read_log(&format!("{prefix}.pgx.log.jsonl")),
+        report: crate::report::build(prefix).ok(),
     };
     if d.mt.is_none() && d.y.is_none() && d.rep.is_none() && d.pgx.is_none() {
         return Err(format!("{prefix}.mt.json, {prefix}.y.json, {prefix}.repeats.json, {prefix}.pgx.json: no result found"));

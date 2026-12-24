@@ -1,0 +1,14 @@
+part	measure	loci_wgs	original	unit	original_tool	samples	loci_wgs_commit
+mt	same_haplogroup	100	100	of 100 pairs	Haplogrep 3.3.2 with mutserve 2	252 samples, 100 mother-child pairs	84d1b91
+mt	seconds	2.6	28.9	s wall per sample, median	Haplogrep 3.3.2 with mutserve 2	10 samples x 3	84d1b91
+y	father_son	49	47	of 49 pairs	Yleaf	174 men	84d1b91
+y	poznik	111	111	of 114 men	Yleaf	174 men	84d1b91
+y	seconds	9.5	29.2	s wall per sample, median	Yleaf	10 samples x 3	84d1b91
+repeats	exact	95.7	96.8	% of genotypes consistent in 200 trios	ExpansionHunter 5.0.0	599 samples	365f1c4
+repeats	interval	99.0	98.7	% of genotypes consistent in 200 trios	ExpansionHunter 5.0.0	599 samples	365f1c4
+repeats	seconds	0.46	1.50	s wall per sample, median	ExpansionHunter 5.0.0	10 samples x 3	6589d57
+repeats	memory	32	71	MB peak	ExpansionHunter 5.0.0	10 samples x 3	6589d57
+pgx	cyp2d6_consistent	48	72	of 100 trios, one diplotype named	Aldy	300 samples	365f1c4
+pgx	cyp2d6_inconsistent	9	24	of 100 trios	Aldy	300 samples	365f1c4
+pgx	cyp2d6_ambiguous	43	4	of 100 trios	Aldy	300 samples	365f1c4
+pgx	seconds	2.3	81.7	s wall per sample, median	Aldy	10 samples x 3	365f1c4

@@ -1,5 +1,13 @@
 # Output
 
+## PREFIX.json (schema genome.loci-wgs.v1)
+
+The summary of `loci-wgs all`: `state` (`done`, `partial` when a part failed, `failed`), `sex`, per part its `state` (`done`, `failed`, `skipped`), seconds, result and log file and, if it failed, `error` with code, message, cause and what to do; and the `results` in short: mtDNA and Y haplogroup, copies per repeat, diplotype per gene. A value that does not exist (the Y haplogroup of a woman) is `null`.
+
+## PREFIX.report.json (schema genome.report.v1)
+
+The report part, see [report part](bericht.md).
+
 ## PREFIX.mt.json (schema genome.loci-wgs.mt.v1)
 
 | field | meaning |
@@ -29,7 +37,7 @@ The profile in the hsd format of Haplogrep, to classify the same calls with Hapl
 | `reads` | reads looked at, used and dropped by reason |
 | `markers_total`, `markers_covered` | markers in the list and with enough reads |
 | `markers_derived`, `markers_ancestral`, `markers_unclear` | their states |
-| `best` | haplogroup with score, derived and ancestral markers on its path, depth |
+| `best` | (`null` without a Y chromosome) haplogroup with score, derived and ancestral markers on its path, depth |
 | `runners_up` | the next five nodes |
 | `path_markers` | derived markers on the path: node, marker, derived reads, ancestral reads |
 | `path_conflicts` | ancestral markers on the path, same columns |
@@ -40,7 +48,7 @@ One line: sample, haplogroup, score, markers covered, derived, ancestral, confli
 
 ## PREFIX.html
 
-The result page of all parts run with the same prefix, built only from the result files and the run logs: tab *Result* with the haplogroups, the mtDNA figure (variants over the depth), the path in the tree with found and missing polymorphisms, the heteroplasmies with their 95 % interval, the Y markers per node of the path and the repeat lengths per allele with their interval; tab *Details* with all variants, the repeat calls and their reads per copy number, the hard regions read as sequences, the next haplogroups, the Y markers against the path, the reads, the decisions of the program and the parameters. German and English; switches work without JavaScript; prints with page numbers.
+The result page of all parts run with the same prefix, built only from the result files and the run logs: tab *Result* with the key findings and how certain each is, the limits, the haplogroups, the mtDNA figure (variants over the depth), the path in the tree with found and missing polymorphisms, the heteroplasmies with their 95 % interval, the Y markers per node of the path and the repeat lengths per allele with their interval; tab *Details* with all variants, the repeat calls and their reads per copy number, the hard regions read as sequences, the next haplogroups, the Y markers against the path, the reads, the decisions of the program and the parameters. German and English; switches work without JavaScript; prints with page numbers.
 
 
 ## Repeats: PREFIX.repeats.json and PREFIX.repeats.tsv
@@ -61,6 +69,7 @@ The TSV holds one line per repeat: sample, locus, variant, unit, reference copie
 Schema `genome.loci-wgs.pgx.v1`: the allele definitions used and per gene:
 
 - `diplotype`: the two star alleles; for genes reported as combinations (`combination`: DPYD, CACNA1S, CFTR, RYR1) the first lists the variants on both chromosomes and the second also those on one
+- `phenotype`: phenotype of the diplotype as PharmCAT assigns it (when the data folder holds the phenotype files), not given for more than two copies of CYP2D6
 - `lod`: log10 likelihood over the next diplotype that differs; `equal`: diplotypes that explain the reads as well (phase unknown); `alternatives`: the next five with their distance
 - `unexplained`: positions whose reads the diplotype does not explain (a variant no named allele has); `low_coverage`: positions with fewer than 5 reads
 - `variants`: per defined position the VCF alleles, the reads per allele, the genotype and its quality

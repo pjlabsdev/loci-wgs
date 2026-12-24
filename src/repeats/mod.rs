@@ -6,6 +6,7 @@
 
 pub mod align;
 pub mod catalog;
+pub mod ranges;
 
 use crate::input::{self, Region, FLAG_DUP, FLAG_QCFAIL, FLAG_SECONDARY, FLAG_SUPPL};
 use crate::runlog;
@@ -828,8 +829,6 @@ const SPLIT: &[Split] = &[
     ("ATXN2", 111598949, 111599018, "(GCT)*GTT(GCT)*", &[(111598949, 111598976), (111598979, 111599018)]),
 ];
 
-/// LOCI_STR_SPLIT_FMR1=0 splits TBP only and gives the interval as the sum of the stretches, as
-/// before; 1 also splits FMR1 and keeps the interval of the whole repeat inside the sum's
 /// prior of a genotype under Hardy-Weinberg with equal allele frequencies: a/b has the two
 /// orders of a/a, so log10 2 more (with a flat prior close calls fell to the homozygote: 1000G
 /// HG02945 ATXN3 19/19 at lod 0.17, flanking reads up to 29, EH and the parents 19/31).
@@ -850,6 +849,8 @@ fn split_atxn() -> bool {
     std::env::var("LOCI_STR_SPLIT_ATXN").map(|v| v != "0").unwrap_or(true)
 }
 
+/// LOCI_STR_SPLIT_FMR1=0 splits TBP only and gives the interval as the sum of the stretches, as
+/// before; 1 also splits FMR1 and keeps the interval of the whole repeat inside the sum's
 fn split_fmr1() -> bool {
     std::env::var("LOCI_STR_SPLIT_FMR1").map(|v| v != "0").unwrap_or(true)
 }

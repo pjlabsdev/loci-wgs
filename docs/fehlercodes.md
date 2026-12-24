@@ -14,4 +14,6 @@ Every way loci-wgs can stop with an error has a fixed code. It is printed on std
 | LO-E030 | tree or marker data missing | the folder of the mtDNA tree (tree.xml, weights.txt, rcrs.fasta) or the Y tree and marker list cannot be read | download the data as described in docs/daten.md and give their paths |
 | LO-E031 | too few reads | chrM has (almost) no usable reads, or chrY has none (a sample without Y chromosome) | give whole-genome reads; for women the Y part reports no haplogroup |
 | LO-E032 | allele definitions missing | the folder given with --defs holds no readable PharmCAT allele definition files (GENE_translation.json) | download the definition files as described in docs/daten.md and give the folder |
+| LO-E033 | download failed | loci-wgs setup could not fetch a file, or its SHA-256 is not the expected one | check the network connection (raw.githubusercontent.com must be reachable) and start loci-wgs setup again; finished files are kept |
+| LO-E034 | data folder incomplete | the folder given with --data lacks files or holds those of another version | run loci-wgs setup DATA_DIR |
 | LO-E099 | internal error | a state the program does not expect (a bug) | send the diagnostic package (loci-wgs diag PREFIX) with a description to the issue tracker |

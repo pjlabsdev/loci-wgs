@@ -1,4 +1,4 @@
-//! The function figure docs/ablauf.html: its schema is data (boxes, arrows from box to box). Every
+//! The function figure docs/ablauf.html (English) and docs/ablauf.de.html (German): its schema is data (boxes, arrows from box to box). Every
 //! arrow starts and ends at a box edge, crosses no other box, no two arrows overlap, every box but
 //! the inputs has an arrow in, every text fits its box, and every number on the page with a
 //! `data-v` source is the one in validation/results.
@@ -15,12 +15,14 @@ struct B {
     kind: String,
 }
 
-fn page() -> String {
-    std::fs::read_to_string(format!("{ROOT}/docs/ablauf.html")).unwrap()
+const PAGES: [&str; 2] = ["ablauf.html", "ablauf.de.html"];
+
+fn page(name: &str) -> String {
+    std::fs::read_to_string(format!("{ROOT}/docs/{name}")).unwrap()
 }
 
-fn data() -> Value {
-    let p = page();
+fn data(name: &str) -> Value {
+    let p = page(name);
     let a = p.find("<script type=\"application/json\" id=\"schema-data\">").unwrap();
     let a = a + p[a..].find('>').unwrap() + 1;
     let b = a + p[a..].find("</script>").unwrap();
@@ -57,7 +59,8 @@ fn crosses(s: (f64, f64, f64, f64), b: &B) -> bool {
 
 #[test]
 fn schema_is_consistent() {
-    let d = data();
+    let d = data(PAGES[0]);
+    assert_eq!(d, data(PAGES[1]), "the two languages draw different figures");
     let boxes: Vec<B> = d["boxes"].as_array().unwrap().iter().map(|b| B {
         id: b["id"].as_str().unwrap().into(),
         x: b["x"].as_f64().unwrap(),
@@ -75,7 +78,7 @@ fn schema_is_consistent() {
             assert!(apart, "{} and {} overlap", b.id, c.id);
         }
         let raw = &d["boxes"][i];
-        // German on the page, English in the paper figure (paper), same layout
+        // German and English page, same layout
         assert_eq!(raw["lines"].as_array().unwrap().len(), raw["lines_en"].as_array().unwrap().len(), "{}: lines_en", b.id);
         for (tk, lk) in [("title", "lines"), ("title_en", "lines_en")] {
             // IBM Plex Mono: 0.6 em per character; title 13 px, lines 11.5 px, 10 px padding
@@ -135,7 +138,13 @@ fn schema_is_consistent() {
 /// names in the figure that the code must have
 #[test]
 fn names_match_code() {
-    let p = page();
+    for name in PAGES {
+        names(&page(name), name == PAGES[1]);
+    }
+}
+
+fn names(p: &str, de: bool) {
+    let w = |d: &str, e: &str| p.contains(if de { d } else { e });
     let src = |f: &str| std::fs::read_to_string(format!("{ROOT}/src/{f}")).unwrap();
     let all = [src("main.rs"), src("mt/mod.rs"), src("y/mod.rs"), src("repeats/mod.rs"), src("pgx/mod.rs")].concat();
     for step in ["mt_reads", "mt_call", "mt_classify", "y_tree", "y_reads", "y_classify", "repeats_reads", "repeats_call", "pgx_reads", "pgx_call"] {
@@ -147,17 +156,24 @@ fn names_match_code() {
         assert!(main.contains(&format!("{{prefix}}.{f}")), "{f} not written by src/main.rs");
         assert!(p.contains(&format!(".{f}")), "{f} missing on the page");
     }
+    for f in ["json", "report.json"] {
+        assert!(p.contains(&format!("<code>PREFIX.{f}</code>")), "{f} missing on the page");
+    }
+    assert!(src("report.rs").contains("{prefix}.report.json") && src("all.rs").contains("{}.json"));
+    let files = src("data_files.tsv").lines().filter(|l| !l.starts_with('#') && !l.is_empty()).count();
+    assert!(w(&format!("{files} Dateien"), &format!("{files} files")));
+    assert!(src("y/mod.rs").contains("MIN_COVERED: f64 = 0.1") && w("weniger als 10 % der Marker", "fewer than 10 % of the markers"));
     assert!(src("html.rs").contains("{prefix}.html"));
     let rep = src("repeats/mod.rs");
-    assert!(rep.contains("pub const FLANK: usize = 20;") && p.contains("20 Referenzbasen"));
-    assert!(rep.contains("pub const FLANK_MISMATCHES: u32 = 2;") && p.contains("höchstens 2 Fehlpaarungen"));
-    assert!(rep.contains("pub const WINDOW: usize = 1000;") && p.contains("1000 Basen um den Locus"));
+    assert!(rep.contains("pub const FLANK: usize = 20;") && w("20 Referenzbasen", "20 reference bases"));
+    assert!(rep.contains("pub const FLANK_MISMATCHES: u32 = 2;") && w("höchstens 2 Fehlpaarungen", "at most 2 mismatches"));
+    assert!(rep.contains("pub const WINDOW: usize = 1000;") && w("1000 Basen um den Locus", "1000 bases around the locus"));
     let pgx = src("pgx/mod.rs");
-    assert!(pgx.contains("pub const FLANK: usize = 12;") && p.contains("je 12 Referenzbasen"));
+    assert!(pgx.contains("pub const FLANK: usize = 12;") && w("je 12 Referenzbasen", "12 reference bases on each side"));
     let cat: serde_json::Value = serde_json::from_str(&src("repeats/catalog_grch38.json")).unwrap();
     assert_eq!(cat.as_array().unwrap().len(), 31);
-    assert!(p.contains("31 Loci"));
-    for v in ["LOCI_MT_WINDOWS", "LOCI_STR_POS", "LOCI_STR_SEX", "LOCI_PGX_PHASE"] {
+    assert!(w("31 Loci", "31 loci"));
+    for v in ["LOCI_MT_WINDOWS", "LOCI_STR_POS", "LOCI_STR_SEX", "LOCI_PGX_PHASE", "LOCI_Y_ABSENT"] {
         assert!(all.contains(v) || src("runlog.rs").contains(v), "{v} not in the code");
         assert!(p.contains(v), "{v} missing on the page");
     }
@@ -167,7 +183,12 @@ fn names_match_code() {
 /// the value in validation/results
 #[test]
 fn numbers_from_validation() {
-    let p = page();
+    let n = PAGES.map(numbers);
+    assert!(n[0] >= 30 && n[0] == n[1], "numbers with a source: {n:?}");
+}
+
+fn numbers(name: &str) -> usize {
+    let p = page(name);
     let mut n = 0;
     for (i, _) in p.match_indices("data-v=\"") {
         let r = &p[i + 8..];
@@ -181,8 +202,8 @@ fn numbers_from_validation() {
         let line = t.lines().find(|l| l.starts_with(&key)).unwrap_or_else(|| panic!("{src}: no line {row}"));
         let k = head.iter().position(|h| *h == col).unwrap_or_else(|| panic!("{src}: no column {col}"));
         let want = line.split('\t').nth(k).unwrap();
-        assert_eq!(shown, want, "docs/ablauf.html shows {shown} for {src}, the file says {want}");
+        assert_eq!(shown, want, "docs/{name} shows {shown} for {src}, the file says {want}");
         n += 1;
     }
-    assert!(n >= 8, "only {n} numbers with a source");
+    n
 }

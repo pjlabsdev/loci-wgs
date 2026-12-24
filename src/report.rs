@@ -135,8 +135,8 @@ const MSG: &[(&str, &str, &str)] = &[
     ("pgx-unexplained", "Varianten, die kein bekanntes Allel erklärt: { $n }", "variants no known allele explains: { $n }"),
     ("pgx-low", "Stellen mit zu wenigen Reads: { $n }", "positions with too few reads: { $n }"),
     ("pgx-lod", "knapper Vorsprung vor dem nächsten Diplotyp", "narrow lead over the next diplotype"),
-    ("pgx-d6", "CYP2D6 ist in { $pct } % der Familien stimmig; Hybridgene (*36, *68, *13) und Duplikationen werden nicht benannt", "CYP2D6 is consistent in { $pct } % of families; hybrid genes (*36, *68, *13) and duplications are not named"),
-    ("pgx-d6-cn", "Duplikation oder Hybridgen: welches Allel mehrfach vorliegt, ist nicht bestimmt", "duplication or hybrid gene: which allele is present more than once is not determined"),
+    ("pgx-d6", "CYP2D6 ist in { $pct } % der Familien stimmig; Kopienzahl und Hybridgene (*36, *68) aus der Tiefe, *13 wird nicht benannt", "CYP2D6 is consistent in { $pct } % of families; copies and hybrid genes (*36, *68) from the depth, *13 is not named"),
+    ("pgx-d6-cn", "Hybridgen ohne das Allel, mit dem es sonst vorkommt (*36 mit *10, *68 mit *4): nicht zugeordnet", "hybrid gene without the allele it usually comes with (*36 with *10, *68 with *4): not assigned"),
     ("pgx-drugs", "betrifft unter anderem { $drugs }", "concerns, among others, { $drugs }"),
     ("pheno-none", "Phänotyp nicht hinterlegt", "phenotype not listed"),
     ("two", "{ $a }; { $b }", "{ $a }; { $b }"),
@@ -187,12 +187,12 @@ const MSG: &[(&str, &str, &str)] = &[
     ("val-mt", "mtDNA: { $same } von { $pairs } Mutter-Kind-Paaren gleiche Haplogruppe (1000 Genomes)", "mtDNA: same haplogroup in { $same } of { $pairs } mother-child pairs (1000 Genomes)"),
     ("val-y", "Y: { $good } von { $men } Männern passend zu einer unabhängigen Studie (Poznik 2016), { $same } von { $pairs } Vater-Sohn-Paaren gleich", "Y: { $good } of { $men } men agree with an independent study (Poznik 2016), { $same } of { $pairs } father-son pairs the same"),
     ("val-repeats", "Repeats: { $exact } % der Genotypen passen exakt zu den Eltern, { $ci } % innerhalb des 95-%-Intervalls (200 Familien)", "Repeats: { $exact } % of the genotypes fit the parents exactly, { $ci } % within the 95 % interval (200 families)"),
-    ("val-pgx", "Pharmakogene ohne CYP2D6: { $good } von { $n } Diplotypen passen zu den Eltern (200 Familien)", "Pharmacogenes without CYP2D6: { $good } of { $n } diplotypes fit the parents (200 families)"),
-    ("val-d6", "CYP2D6: { $good } von { $n } Diplotypen passen zu den Eltern", "CYP2D6: { $good } of { $n } diplotypes fit the parents"),
+    ("val-pgx", "Pharmakogene ohne CYP2D6: { $good } von { $n } Diplotypen passen mit Kopienzahl zu den Eltern (200 Familien)", "Pharmacogenes without CYP2D6: { $good } of { $n } diplotypes fit the parents, copy number included (200 families)"),
+    ("val-d6", "CYP2D6: { $good } von { $n } Diplotypen passen mit Kopienzahl zu den Eltern", "CYP2D6: { $good } of { $n } diplotypes fit the parents, copy number included"),
     ("limit-build", "Nur GRCh38. Gemessen mit Illumina-Reads von 150 Basen bei etwa 30facher Tiefe.", "GRCh38 only. Measured with Illumina reads of 150 bases at a depth of about 30x."),
     ("limit-long", "Repeats, die länger als ein Read sind, haben nur eine geschätzte Länge. Weniger zuverlässig ist die exakte Länge bei { $loci }.", "Repeats longer than a read have only an estimated length. The exact length is less reliable at { $loci }."),
     ("limit-motif", "RFC1: Die Krankheit hängt an der Basenfolge des Repeats, die hier nicht unterschieden wird; auch NIPA1 und NOTCH2NL werden nur gemessen, nicht eingeordnet.", "RFC1: the disease depends on the sequence of the repeat, which is not told apart here; NIPA1 and NOTCH2NL are measured but not assessed either."),
-    ("limit-d6", "CYP2D6: Hybridgene und Duplikationen werden nicht benannt; ein Diplotyp kann deshalb falsch sein.", "CYP2D6: hybrid genes and duplications are not named, so a diplotype can be wrong."),
+    ("limit-d6", "CYP2D6: Kopienzahl und Hybridgene kommen aus Tiefe und Basenanteilen; die Hybriden *36 und *68 werden nur mit *10 und *4 benannt, andere (*13) nicht.", "CYP2D6: copies and hybrid genes come from depth and base shares; the hybrids *36 and *68 are named only with *10 and *4, others (*13) not at all."),
     ("limit-phase", "Ob zwei entfernte Varianten auf demselben Chromosom liegen, ist mit kurzen Reads oft offen; gleich gute Diplotypen sind genannt (häufig bei CYP2B6).", "Whether two distant variants lie on the same chromosome often stays open with short reads; equally good diplotypes are listed (common at CYP2B6)."),
     ("limit-known", "Nur bekannte Allele werden benannt. Seltene oder neue Varianten außerhalb der untersuchten Stellen bleiben unerkannt.", "Only known alleles are named. Rare or new variants outside the positions looked at go unseen."),
     ("limit-hap", "Eine Haplogruppe beschreibt nur die mütterliche oder väterliche Linie, nicht die Herkunft als Ganzes.", "A haplogroup describes only the maternal or paternal line, not the ancestry as a whole."),
@@ -455,7 +455,7 @@ fn pgx(o: &mut Parts, p: &Value, file: &str, sex: Option<&str>) {
         let (new, low) = (list(&g["unexplained"]).len(), list(&g["low_coverage"]).len());
         low_all += low;
         let cn = g["copy_number"]["cyp2d6"].as_u64();
-        let many = cn.is_some_and(|n| n > 2);
+        let many = match g["copy_number"]["unnamed"].as_u64() { Some(n) => n > 0, None => cn.is_some_and(|n| n > 2) };
         let mut why = vec![];
         let open = list(&g["untested"]);
         if !open.is_empty() {

@@ -440,6 +440,18 @@ fn aldy_calls(dir: &str) -> PgxSet {
     m
 }
 
+/// the same calls without copies and tandem partners: *2x2 is *2, *36+*10 is *10
+fn plain_alleles(p: &Pgx) -> Pgx {
+    let f = |a: &String| -> String {
+        let a = a.rsplit('+').next().unwrap_or("").trim();
+        a.rsplit_once('x').filter(|x| x.1.parse::<u32>().is_ok()).map(|x| x.0).unwrap_or(a).to_string()
+    };
+    match p {
+        Pgx::Dip(v) => Pgx::Dip(v.iter().map(|d| [f(&d[0]), f(&d[1])]).collect()),
+        Pgx::Combo(c) => Pgx::Combo(c.clone()),
+    }
+}
+
 /// Mendel check of one gene; `any`: with the diplotypes that explain the reads equally
 fn pgx_mendel(c: &Pgx, m: &Pgx, f: &Pgx, son_x: bool, any: bool) -> Option<bool> {
     match (c, m, f) {
@@ -478,7 +490,7 @@ fn pgx(a: &[String]) {
     let mut per: BTreeMap<(String, String), (usize, usize, usize)> = BTreeMap::new();
     for (tool, res) in &tools {
         for set in &sets {
-            let (mut ok, mut okany, mut n) = (0, 0, 0);
+            let (mut ok, mut okany, mut okplain, mut n) = (0, 0, 0, 0);
             for (_, t) in trios.iter().filter(|t| *set == "all" || t.0 == *set) {
                 let (Some(c), Some(f), Some(m)) = (res.get(&t[0]), res.get(&t[1]), res.get(&t[2])) else { continue };
                 for (gene, cc) in c {
@@ -488,6 +500,7 @@ fn pgx(a: &[String]) {
                     n += 1;
                     ok += x as usize;
                     okany += y as usize;
+                    okplain += (pgx_mendel(&plain_alleles(cc), &plain_alleles(mm), &plain_alleles(ff), son_x, false) == Some(true)) as usize;
                     if *set == "all" {
                         let e = per.entry((gene.clone(), tool.clone())).or_default();
                         e.0 += 1;
@@ -496,10 +509,10 @@ fn pgx(a: &[String]) {
                     }
                 }
             }
-            rows.push(vec![set.to_string(), tool.clone(), n.to_string(), ok.to_string(), pct(ok, n), okany.to_string(), pct(okany, n)]);
+            rows.push(vec![set.to_string(), tool.clone(), n.to_string(), ok.to_string(), pct(ok, n), okany.to_string(), pct(okany, n), okplain.to_string()]);
         }
     }
-    emit(&opt(a, "--out"), &["set", "tool", "gene_calls", "consistent", "consistent_pct_ci95", "consistent_with_equal", "with_equal_pct_ci95"], &rows);
+    emit(&opt(a, "--out"), &["set", "tool", "gene_calls", "consistent", "consistent_pct_ci95", "consistent_with_equal", "with_equal_pct_ci95", "consistent_alleles"], &rows);
     if let Some(p) = opt(a, "--per-gene") {
         let mut t = String::from("gene\ttool\tcalls\tconsistent\tconsistent_with_equal\n");
         for ((g, tool), (n, ok, any)) in &per {
@@ -523,7 +536,7 @@ fn pgx_freq(a: &[String]) {
         }
         samples += 1;
         for (gene, c) in pgx_calls(&v) {
-            if let Pgx::Dip(d) = c {
+            if let Pgx::Dip(d) = plain_alleles(&c) {
                 if d.len() == 1 {
                     for x in &d[0] {
                         *n.entry((gene.clone(), x.clone())).or_default() += 1;

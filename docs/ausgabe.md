@@ -68,12 +68,12 @@ The TSV holds one line per repeat: sample, locus, variant, unit, reference copie
 
 Schema `genome.loci-wgs.pgx.v1`: the allele definitions used and per gene:
 
-- `diplotype`: the two star alleles; for genes reported as combinations (`combination`: DPYD, CACNA1S, CFTR, RYR1) the first lists the variants on both chromosomes and the second also those on one
-- `phenotype`: phenotype of the diplotype as PharmCAT assigns it (when the data folder holds the phenotype files), not given for more than two copies of CYP2D6
+- `diplotype`: the two star alleles, for CYP2D6 with copies and hybrids (`*2x2`, `*36+*10`, `*68+*4`); for genes reported as combinations (`combination`: DPYD, CACNA1S, CFTR, RYR1) the first lists the variants on both chromosomes and the second also those on one
+- `phenotype`: phenotype of the diplotype as PharmCAT assigns it (when the data folder holds the phenotype files), not given for a CYP2D6 hybrid without its partner allele
 - `lod`: log10 likelihood over the next diplotype that differs; `equal`: diplotypes that explain the reads as well (phase unknown); `alternatives`: the next five with their distance
 - `unexplained`: positions whose reads the diplotype does not explain (a variant no named allele has); `low_coverage`: positions with fewer than 5 reads
 - `untested` and `read_as` (only when the gene is not determined): alleles that would change the phenotype and that the reads cannot rule out, because their own positions have fewer than 5 reads. `diplotype` is then `?`, `?`, there is no `phenotype`, and `read_as` holds the diplotype the other positions look like (`LOCI_PGX_UNTESTED=0`: the gene is named all the same)
 - `variants`: per defined position the VCF alleles, the reads per allele, the genotype and its quality; `other_reads` (when there are any): reads that show neither, as another base stands there. They count for `low_coverage`, not for the genotype
-- `copy_number` (CYP2D6 only): `total_depth` copies of CYP2D6 + CYP2D7 from depth and `total` its whole number, `body_reads` reads with the CYP2D6 and with the CYP2D7 base at the differing positions of the gene body, `cyp2d6` whole CYP2D6 genes (one: the second allele is *5; none: *5/*5)
+- `copy_number` (CYP2D6 only): `total_depth` copies of CYP2D6 + CYP2D7 from depth and `total` its whole number, `body_reads` reads with the CYP2D6 and with the CYP2D7 base at the differing positions of the gene body, `cyp2d6` copies with the CYP2D6 body (one: the second allele is *5; none: *5/*5), `exon9` and `exon1` copies with these ends of CYP2D6 (fewer exon 9: *36; more exon 1: *68), `unnamed` hybrid copies without a partner allele (only with more than two copies or a hybrid)
 
 The TSV holds one line per gene: sample, gene, diplotype, LOD, equal diplotypes, unexplained positions and the number of low-coverage positions.

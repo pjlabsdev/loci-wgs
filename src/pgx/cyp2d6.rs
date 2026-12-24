@@ -22,6 +22,11 @@ const GENE_BIN_DEPTH: [f64; 10] = [1.205, 1.275, 1.146, 1.302, 1.04, 1.079, 1.13
 /// positions (1-based) where the CYP2D6 and the CYP2D7 reference differ: CYP2D6 position and
 /// base, CYP2D7 position and base (reference sequences aligned against each other)
 const SITES: &str = include_str!("cyp2d6_sites.tsv");
+/// a base CYP2D7 often carries though its reference does not (CYP2D6 position, base), read on CYP2D6
+/// as those above. 42127512T defines *122: of 437 samples of 1000 Genomes with two copies 124 show
+/// it in 6-25 % of the reads, 5 in 25-35 % and none in more, so none carries it on CYP2D6; it was
+/// called in 8, none of them passed on in the 200 trios
+pub const D7_COMMON: &[(usize, u8)] = &[(42_127_512, b'T')];
 /// the gene body between exon 9 and exon 1 (1-based positions of the CYP2D6 sites): the part that
 /// hybrids with CYP2D7 (*36 exon 9, *68 and *13 at the 5' end) leave whole
 const BODY: (usize, usize) = (42_127_000, 42_130_400);

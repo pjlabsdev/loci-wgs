@@ -188,6 +188,8 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_SEX", "unset (0: sex for the chrX repeats from the reads holding a flank instead of all reads)"),
     ("LOCI_STR_STABLE", "1 (0: copies of the repeats a flanking read passed count as exact without the trimming check)"),
     ("LOCI_STR_PARTIAL", "1 (0: a partial flank at a read end is checked only against the repeat next to it)"),
+    ("LOCI_STR_INTERRUPTED", "1 (0: a known interruption inside ATXN7 counts as mismatches; 1: as the unit)"),
+    ("LOCI_STR_MOTIF", "1 (0: RFC1 by its length only; 1: also the unit its reads repeat)"),
     ("LOCI_STR_SHORT", "1 (0: a flanking read too short for the trimming check keeps the copies of the repeats it passed)"),
     ("LOCI_STR_CI_ALL", "1 (0: the 95 % interval of a repeat allele only over the lengths allowed for the call)"),
     ("LOCI_STR_STUTTER", "1 (0: the same stutter for every repeat instead of the rates measured per repeat)"),

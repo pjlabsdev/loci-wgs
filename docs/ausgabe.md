@@ -56,6 +56,7 @@ The result page of all parts run with the same prefix, built only from the resul
 Schema `genome.loci-wgs.repeats.v1`: catalog, sex (`male`, `female`, or `unknown` when chrX or the autosomes have too few reads; and where it came from), and per locus the contig, the reference start and end of its repeats, the ploidy, the reads holding the left flank (`flank_depth`) and per repeat:
 
 - `genotype`: copies of the unit per allele (one allele on chrY and on chrX in men)
+- `motifs` (RFC1 only): reads per five-base unit they repeat, units with at least 2 reads
 - `evidence`: `spanning` (every allele seen whole in reads), `flanking` (an allele longer than the spanning reads, from reads that hold one flank) or `in_repeat` (with reads inside the repeat)
 - `support`: spanning reads per allele; `reads`: spanning, flanking and inside reads used, and `foreign`: flanking reads of another sequence than every spanning read (only when there are any)
 - `spanning_copies` and `flanking_copies`: copies per read (flanking reads give lower bounds)

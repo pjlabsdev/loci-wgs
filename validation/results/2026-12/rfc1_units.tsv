@@ -1,0 +1,10 @@
+unit	pathogenic	samples	carriers	children	in_a_parent
+AAAAC	no	599	2	0	0
+AAAAG	no	599	593	197	197
+AAAGG	no	599	84	30	29
+AAGAG	no	599	38	13	13
+AAGGC	yes	599	4	2	2
+AAGGG	yes	599	54	20	19
+ACGGG	no	599	3	1	1
+AGAGG	yes	599	1	0	0
+any_pathogenic	yes	599	56		

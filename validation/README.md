@@ -38,7 +38,7 @@ for s in $(cat validation/data/y_samples.txt); do loci-wgs y kg/ychr/$s.cram tre
 
 # the tables
 loci-wgs-validate mt out --trios validation/data/mother_child_trios.tsv --dev validation/data/dev.txt --out validation/results/2026-12/mt.tsv
-loci-wgs-validate repeats outs --trios validation/data/mother_child_trios.tsv --check validation/data/str_check_trios.tsv --out validation/results/2026-12/repeats.tsv --per-locus validation/results/2026-12/repeats_loci.tsv
+loci-wgs-validate repeats outs --trios validation/data/mother_child_trios.tsv --check validation/data/str_check_trios.tsv --out validation/results/2026-12/repeats.tsv --per-locus validation/results/2026-12/repeats_loci.tsv --units validation/results/2026-12/rfc1_units.tsv
 loci-wgs-validate pgx outp --trios validation/data/mother_child_trios.tsv --check validation/data/str_check_trios.tsv --out validation/results/2026-12/pgx.tsv --per-gene validation/results/2026-12/pgx_genes.tsv
 for s in $(cat validation/data/str_samples.txt); do loci-wgs pgx kg/d6/$s.cram DEFS outd6/$s --ref REF.fa -t 1 --genes CYP2D6; done   # kg/d6: the CYP2D6 line of data/pgx_regions.tsv
 loci-wgs-validate pgx outd6 --trios validation/data/mother_child_trios.tsv --check validation/data/str_check_trios.tsv --out validation/results/2026-12/pgx_cyp2d6.tsv --per-gene /dev/null

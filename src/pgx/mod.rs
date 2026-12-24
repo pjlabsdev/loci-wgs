@@ -59,7 +59,12 @@ fn prior() -> bool {
 }
 
 /// counts of the star alleles of one gene
+/// LOCI_PGX_PRIOR_D6=0: none for CYP2D6, as before: *2/*4 and *4/*65 explain the same reads, and the
+/// one with more defined positions (*65, not once called alone) was named
 fn allele_counts(gene: &str) -> HashMap<&'static str, f64> {
+    if gene == "CYP2D6" && std::env::var("LOCI_PGX_PRIOR_D6").is_ok_and(|x| x == "0") {
+        return HashMap::new();
+    }
     ALLELE_COUNTS.lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
         let f: Vec<&str> = l.split('\t').collect();
         (f.len() == 3 && f[0] == gene).then(|| (f[1], f[2].parse().unwrap_or(0.0)))
@@ -78,18 +83,26 @@ fn paralog_error() -> f64 {
     if std::env::var("LOCI_PGX_PARALOG").map(|v| v != "0").unwrap_or(true) { PARALOG_ERROR } else { READ_ERROR }
 }
 
+/// LOCI_PGX_D7_COMMON=0: only the bases of the CYP2D7 reference count as misread, as before
+fn d7_common() -> bool {
+    std::env::var("LOCI_PGX_D7_COMMON").map(|v| v != "0").unwrap_or(true)
+}
+
 /// the allele of a CYP2D6 variant that is the CYP2D7 base there (None elsewhere or with
 /// LOCI_PGX_PARALOG=0)
 fn paralog_allele(g: &defs::Gene, v: &defs::Variant) -> Option<usize> {
     if g.name != "CYP2D6" || std::env::var("LOCI_PGX_PARALOG").is_ok_and(|x| x == "0") {
         return None;
     }
-    let b = cyp2d6::d7_base(v.pos)?;
+    let b = cyp2d6::d7_base(v.pos).or_else(|| if d7_common() { cyp2d6::D7_COMMON.iter().find(|x| x.0 == v.pos).map(|x| x.1) } else { None })?;
     v.alleles.iter().position(|a| a.len() == 1 && a.as_bytes()[0] == b)
 }
 
-/// a named allele with more choices than this at its open positions keeps them all at once
-pub const MAX_CHOICES: usize = 16;
+/// a named allele with more choices than this at its open positions loses those with the fewest
+/// reads (1000G 200 trios, CYP2D6: 160 consistent with 16, 171 with 64)
+pub const MAX_CHOICES: usize = 64;
+/// with LOCI_PGX_CHOICE_DROP=0: an allele with more choices keeps them all at once
+const MAX_CHOICES_KEPT: usize = 16;
 
 /// LOCI_PGX_WOBBLE_SEEN=0: every choice of an open position counts, also those no read shows, as
 /// before. An option no read shows never scores better than one a read shows (each read then
@@ -100,10 +113,36 @@ pub const MAX_CHOICES: usize = 16;
 fn wobble_seen() -> bool {
     std::env::var("LOCI_PGX_WOBBLE_SEEN").map(|v| v != "0").unwrap_or(true)
 }
+
+/// LOCI_PGX_CHOICE_DROP=0: a named allele with more than 16 choices left keeps them all
+/// at once, as before. Such an allele explains the reads of both chromosomes by itself at every
+/// open position, which outweighed its own missing variant: 1000G HG02002 has 48 reads 1847G and
+/// none 1847A, but single stray reads at 42126627 and 42126635 took CYP2D6*4 to 32 choices, and
+/// the sample was named *4/*39 instead of *1/*2
+fn choice_drop() -> bool {
+    std::env::var("LOCI_PGX_CHOICE_DROP").map(|v| v != "0").unwrap_or(true)
+}
+
+/// leaves out the options with the fewest reads until at most MAX_CHOICES choices are left
+/// (`obs`: reads per position and allele)
+fn drop_choices(opts: &mut [Vec<usize>], obs: &[Vec<u32>]) {
+    while opts.iter().map(|x| x.len() as f64).product::<f64>() > MAX_CHOICES as f64 {
+        let least = (0..opts.len())
+            .filter(|&v| opts[v].len() > 1)
+            .flat_map(|v| opts[v].iter().map(move |&k| (v, k)))
+            .min_by_key(|&(v, k)| obs[v][k]);
+        let Some((v, k)) = least else { return };
+        opts[v].retain(|&x| x != k);
+    }
+}
+
 /// genes whose named alleles are single variants that combine on one chromosome (as PharmCAT)
 pub const COMBINATION: &[&str] = &["CACNA1S", "CFTR", "DPYD", "RYR1"];
 /// a position with fewer reads is reported as low coverage
 pub const MIN_READS: u32 = 5;
+/// the same for a gene with one copy, where every read shows the one allele: 3 reads leave a read
+/// error (2 %) a chance of 1 in 100,000 (1000G HG02574, HG04036, CYP2D6 *5 on the other chromosome)
+pub const MIN_READS_ONE: u32 = 3;
 /// allele name of a gene that is not determined
 pub const UNKNOWN: &str = "?";
 
@@ -394,16 +433,19 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         for (ai, a) in g.alleles.iter().enumerate() {
             // the options of each open position (with LOCI_PGX_WOBBLE_SEEN those a read shows,
             // or the first when no read shows any)
-            let opts: Vec<Vec<usize>> = a.allows.iter().enumerate().map(|(v, x)| {
+            let mut opts: Vec<Vec<usize>> = a.allows.iter().enumerate().map(|(v, x)| {
                 if !wobble_seen() || x.len() < 2 {
                     return x.clone();
                 }
                 let seen: Vec<usize> = x.iter().copied().filter(|&k| obs[v][k] > 0).collect();
                 if seen.is_empty() { vec![x[0]] } else { seen }
             }).collect();
+            if choice_drop() {
+                drop_choices(&mut opts, &obs);
+            }
             let multi: Vec<usize> = (0..opts.len()).filter(|&v| opts[v].len() > 1).collect();
             let n: usize = multi.iter().map(|&v| opts[v].len()).product();
-            if n > MAX_CHOICES {
+            if n > if choice_drop() { MAX_CHOICES } else { MAX_CHOICES_KEPT } {
                 // too many choices: the allele keeps every option at once
                 haps.push((ai, vec![]));
                 continue;
@@ -572,6 +614,20 @@ pub fn load_defs(dir: &str) -> Result<Vec<defs::Gene>, String> {
     Ok(genes)
 }
 
+/// a gene called with one copy that shows two alleles at a position (at least a quarter of the
+/// reads each): it has two, one of them a hybrid whose CYP2D7 part the copy number counts as
+/// CYP2D7 (1000G HG03706: 17/9, 15/12 and 21/13 reads at the positions of *4, its child *1/*4).
+/// LOCI_PGX_CYP2D6_HET=0: one copy all the same, as before
+fn two_alleles(c: &GeneCall) -> bool {
+    std::env::var("LOCI_PGX_CYP2D6_HET").map(|v| v != "0").unwrap_or(true)
+        && c.variants.iter().any(|v| {
+            let mut n = v.reads.clone();
+            n.sort_unstable_by(|a, b| b.cmp(a));
+            let all: u32 = n.iter().sum();
+            c.unexplained.contains(if v.rsid.is_empty() { &v.hgvs } else { &v.rsid }) && all >= 2 * MIN_READS && n[1] * 4 >= all
+        })
+}
+
 /// LOCI_PGX_UNTESTED=0: positions without reads are only counted, and the gene is named from the
 /// other positions, as before
 fn untested_open() -> bool {
@@ -584,14 +640,14 @@ fn untested_open() -> bool {
 /// allele counts as tested when one of its own positions has MIN_READS reads and does not show it.
 /// Without a phenotype table every such allele counts.
 /// At full depth this hardly ever happens (599 samples of 1000 Genomes 30x, 19 genes)
-fn untested(g: &defs::Gene, c: &GeneCall, t: Option<&phenotype::Table>) -> Vec<String> {
+fn untested(g: &defs::Gene, c: &GeneCall, t: Option<&phenotype::Table>, min: u32) -> Vec<String> {
     let depth = |v: usize| c.variants[v].reads.iter().sum::<u32>() + c.variants[v].other_reads;
     g.alleles.iter().filter(|a| {
         // an allele without a variant against the reference genome has no position of its own; the
         // gene's reference allele can have one (CYP3A5*1, the genome carries *3)
         let own = || a.allows.iter().enumerate().filter(|(_, x)| !x.contains(&0));
-        let open = own().any(|(v, _)| depth(v) < MIN_READS);
-        let absent = own().any(|(v, x)| depth(v) >= MIN_READS && !c.variants[v].genotype.iter().any(|k| x.contains(k)));
+        let open = own().any(|(v, _)| depth(v) < min);
+        let absent = own().any(|(v, x)| depth(v) >= min && !c.variants[v].genotype.iter().any(|k| x.contains(k)));
         if !open || absent {
             return false;
         }
@@ -671,6 +727,10 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
         // with the deletion 155, with duplications too 132, without copy number 143)
         let copies = cn.as_ref().map(|c| (c.cyp2d6 as usize).min(2)).unwrap_or(2);
         let mut c = call_gene(g, reads, &w, ws, copies);
+        if copies == 1 && two_alleles(&c) {
+            runlog::decision("pgx_call", &g.name, "two copies", "the depth gives one copy, the reads show two alleles", json!({"positions": c.unexplained}));
+            c = call_gene(g, reads, &w, ws, 2);
+        }
         if let Some(n) = &cn {
             runlog::decision("pgx_call", &g.name, &format!("{} CYP2D6 copies", n.cyp2d6), "copies of CYP2D6 + CYP2D7 from depth, CYP2D6 among them from the reads with CYP2D6 bases at positions where the genes differ", json!(n));
             if n.cyp2d6 == 0 {
@@ -684,9 +744,10 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
         // a gene that is gone has no reads by itself
         if cn.as_ref().is_none_or(|n| n.cyp2d6 > 0) && untested_open() {
             let t = phenotype::Table::load(o.defs, &g.name);
-            c.untested = untested(g, &c, t.as_ref());
+            let min = if cn.as_ref().is_some_and(|n| n.cyp2d6 == 1) { MIN_READS_ONE } else { MIN_READS };
+            c.untested = untested(g, &c, t.as_ref(), min);
             if !c.untested.is_empty() {
-                runlog::decision("pgx_call", &g.name, "not determined", "too few reads at positions of alleles that would change the phenotype", json!({"min_reads": MIN_READS, "alleles": c.untested, "positions": c.low_coverage, "read_as": c.diplotype}));
+                runlog::decision("pgx_call", &g.name, "not determined", "too few reads at positions of alleles that would change the phenotype", json!({"min_reads": min, "alleles": c.untested, "positions": c.low_coverage, "read_as": c.diplotype}));
                 c.read_as = Some(std::mem::replace(&mut c.diplotype, [UNKNOWN.to_string(), UNKNOWN.to_string()]));
                 c.phenotype = None;
                 c.lod = 0.0;
@@ -738,6 +799,36 @@ mod tests {
     }
 
     #[test]
+    fn stray_reads_do_not_open_every_choice() {
+        // seven open positions with two options each (128 choices): two of them rest on one read
+        let mut opts = vec![vec![0, 1]; 7];
+        let mut obs = vec![vec![20, 18]; 7];
+        obs[2] = vec![41, 1];
+        obs[5] = vec![0, 0];
+        drop_choices(&mut opts, &obs);
+        assert_eq!(opts.iter().map(|x| x.len()).product::<usize>(), MAX_CHOICES);
+        assert_eq!(opts[5].len(), 1);
+        obs[5] = vec![37, 2];
+        let mut opts = vec![vec![0, 1]; 7];
+        drop_choices(&mut opts, &obs);
+        assert_eq!((&opts[2], &opts[5]), (&vec![0], &vec![0, 1]));
+    }
+
+    #[test]
+    fn one_copy_with_two_alleles_is_two_copies() {
+        let call = |reads: [u32; 2], open: bool| {
+            let g = defs::Gene { name: "CYP2D6".into(), chrom: "chr22".into(), version: String::new(), variants: vec![], alleles: vec![defs::Named { name: "*1".into(), reference: true, defined: 0, allows: vec![] }] };
+            let mut c = call_gene(&g, &[], b"", 0, 1);
+            c.variants = vec![VariantObs { position: 42_128_945, rsid: "rs3892097".into(), hgvs: String::new(), alleles: vec!["C".into(), "T".into()], reads: reads.to_vec(), other_reads: 0, genotype: [0, 1], quality: 5.0 }];
+            c.unexplained = if open { vec!["rs3892097".into()] } else { vec![] };
+            c
+        };
+        assert!(two_alleles(&call([17, 9], true)));
+        // a few CYP2D7 reads, or a position the call explains
+        assert!(!two_alleles(&call([17, 2], true)) && !two_alleles(&call([17, 9], false)));
+    }
+
+    #[test]
     fn an_allele_without_reads_is_not_ruled_out() {
         let var = |pos| defs::Variant { pos, rsid: String::new(), hgvs: pos.to_string(), alleles: vec!["A".into(), "G".into()] };
         let named = |n: &str, allows: Vec<Vec<usize>>| defs::Named { name: n.into(), reference: n == "*1", defined: 1, allows };
@@ -757,14 +848,14 @@ mod tests {
             c
         };
         // every position read: nothing is open
-        assert!(untested(&g, &obs(30, 30), Some(&t)).is_empty());
+        assert!(untested(&g, &obs(30, 30), Some(&t), 5).is_empty());
         // no reads at 100: *2 is open; *3 is ruled out at 200
-        assert_eq!(untested(&g, &obs(0, 30), Some(&t)), ["*2"]);
+        assert_eq!(untested(&g, &obs(0, 30), Some(&t), 5), ["*2"]);
         // no reads at 200: *4 is open but leaves the phenotype as it is, unless no table says so
-        assert!(untested(&g, &obs(30, 4), Some(&t)).is_empty());
-        assert_eq!(untested(&g, &obs(30, 4), None), ["*4"]);
+        assert!(untested(&g, &obs(30, 4), Some(&t), 5).is_empty());
+        assert_eq!(untested(&g, &obs(30, 4), None, 5), ["*4"]);
         // no reads at all
-        assert_eq!(untested(&g, &obs(0, 0), Some(&t)), ["*2", "*3"]);
+        assert_eq!(untested(&g, &obs(0, 0), Some(&t), 5), ["*2", "*3"]);
     }
 
     #[test]

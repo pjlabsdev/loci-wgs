@@ -135,7 +135,7 @@ const MSG: &[(&str, &str, &str)] = &[
     ("pgx-unexplained", "Varianten, die kein bekanntes Allel erklärt: { $n }", "variants no known allele explains: { $n }"),
     ("pgx-low", "Stellen mit zu wenigen Reads: { $n }", "positions with too few reads: { $n }"),
     ("pgx-lod", "knapper Vorsprung vor dem nächsten Diplotyp", "narrow lead over the next diplotype"),
-    ("pgx-d6", "CYP2D6 ist nur in { $pct } % der Familien stimmig; Hybridgene (*36, *68, *13) und Duplikationen werden nicht benannt", "CYP2D6 is consistent in only { $pct } % of families; hybrid genes (*36, *68, *13) and duplications are not named"),
+    ("pgx-d6", "CYP2D6 ist in { $pct } % der Familien stimmig; Hybridgene (*36, *68, *13) und Duplikationen werden nicht benannt", "CYP2D6 is consistent in { $pct } % of families; hybrid genes (*36, *68, *13) and duplications are not named"),
     ("pgx-d6-cn", "Duplikation oder Hybridgen: welches Allel mehrfach vorliegt, ist nicht bestimmt", "duplication or hybrid gene: which allele is present more than once is not determined"),
     ("pgx-drugs", "betrifft unter anderem { $drugs }", "concerns, among others, { $drugs }"),
     ("pheno-none", "Phänotyp nicht hinterlegt", "phenotype not listed"),

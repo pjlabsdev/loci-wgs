@@ -26,12 +26,13 @@ In development, no release yet.
 | Y: father and son alike | 49 of 49 | Yleaf: 47 of 49 |
 | Repeats: exact length fits the parents | 95.7 % | ExpansionHunter: 96.8 % |
 | Repeats: 95 % interval fits the parents | 99.0 % | ExpansionHunter: 98.7 % |
-| CYP2D6: fits / contradicts / ambiguous | 48 / 9 / 43 | Aldy: 72 / 24 / 4 |
+| CYP2D6, version of 9 December: fits / contradicts / ambiguous | 48 / 9 / 43 | Aldy: 72 / 24 / 4 |
+| CYP2D6, current version: fits the parents | 197 of 200 (check set 97 of 100) | not run on the check set |
 | Seconds per sample: mtDNA, Y, repeats, pharmacogenes | 2.6, 9.5, 0.46, 2.3 | 28.9, 29.2, 1.50, 81.7 |
 
 The other 19 pharmacogenes fit the parents in 99.4 % of 3,797 gene calls (3 of 3,800 not determined for lack of reads).
 
-Not reliable yet, and marked so in the output: duplications and hybrids of CYP2D6, the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP, ATXN3), the phase of distant variants (CYP2B6).
+Not reliable yet, and marked so in the output: duplications and hybrids of CYP2D6, the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP), the phase of distant variants (CYP2B6).
 
 ## More
 

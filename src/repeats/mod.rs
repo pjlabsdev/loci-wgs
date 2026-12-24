@@ -8,7 +8,7 @@ pub mod align;
 pub mod catalog;
 pub mod ranges;
 
-use crate::input::{self, Region, FLAG_DUP, FLAG_QCFAIL, FLAG_SECONDARY, FLAG_SUPPL};
+use crate::input::{self, Region, FLAG_DUP, FLAG_QCFAIL, FLAG_MATE_REVERSE, FLAG_MATE_UNMAPPED, FLAG_REVERSE, FLAG_SECONDARY, FLAG_SUPPL, FLAG_UNMAPPED};
 use crate::runlog;
 use serde::Serialize;
 use serde_json::json;
@@ -20,6 +20,10 @@ pub const FLANK: usize = 20;
 pub const FLANK_MISMATCHES: u32 = 2;
 /// reads are taken from this far around a repeat
 pub const WINDOW: usize = 1000;
+/// bases around a mate and length of the run of units that make a place a home of a repeat (units
+/// of the true homes 30 to 190 bases, of junk places at most 12, 1000G)
+const HOME_AROUND: usize = 150;
+const HOME_RUN: usize = 30;
 
 pub struct Options<'a> {
     pub input: &'a str,
@@ -548,6 +552,18 @@ fn trim_short() -> bool {
     std::env::var("LOCI_STR_SHORT").map(|v| v != "0").unwrap_or(true)
 }
 
+/// LOCI_STR_BOUND_CAP=0: a long allele is expected to leave flanking reads with bounds up to its
+/// own length, as before. No read shows them, so long alleles looked worse than they fit: 1000G
+/// RFC1 with two alleles of 40-50 copies (no spanning read, 38 reads inside) read as 24/58
+fn bound_cap() -> bool {
+    std::env::var("LOCI_STR_BOUND_CAP").map(|v| v != "0").unwrap_or(true)
+}
+
+/// LOCI_STR_CI_BOTH=0: the interval of an allele holds the other allele at its call, as before
+fn ci_both() -> bool {
+    std::env::var("LOCI_STR_CI_BOTH").map(|v| v != "0").unwrap_or(true)
+}
+
 /// LOCI_STR_SPAN_LIMIT=0: lengths are searched up to 3 past the longest read evidence, as before
 fn span_limit() -> bool {
     std::env::var("LOCI_STR_SPAN_LIMIT").map(|v| v != "0").unwrap_or(true)
@@ -617,7 +633,10 @@ fn positions(l: u32, u: usize, r: usize) -> Positions {
     }
     // bound b of a left flanking read: floor((end - p) / u), end from 2*max(u,3)+p to len+p-1
     let lo = (2 * u.max(3)) as i64 / u as i64;
-    let bounds = if (l as i64) > lo { (l as i64 - lo) as u32 } else { 0 };
+    // a read holds the whole flank and loses its last PARTIAL bases: its bound ends there however
+    // long the allele is (150 bp, 5 bp unit: 24)
+    let past = if bound_cap() { (l as i64).min((r - f - p) / u as i64 + 1) } else { l as i64 };
+    let bounds = if past > lo { (past - lo) as u32 } else { 0 };
     Positions { spanning: spanning as f64, per_bound: u as f64, bounds, inside: (len - r + 1).max(0) as f64 }
 }
 
@@ -635,8 +654,17 @@ fn poisson_cdf(n: u32, m: f64) -> f64 {
     s
 }
 
-/// chance that a read inside the repeat comes from elsewhere
-const IRR_ELSEWHERE: f64 = 0.05;
+/// chance that a read inside the repeat comes from elsewhere. Reads placed at other loci are
+/// fetched by their mates (`by_mate`), so what is left at the locus is rarely foreign: with 5 % a
+/// few such reads were put down to other places and truly long alleles read short (1000G HG02055
+/// ATXN8OS 33/34, mother 14/77; with 1 % 34/71)
+const IRR_ELSEWHERE: f64 = 0.01;
+/// without the fetched mates
+const IRR_ELSEWHERE_PLACED: f64 = 0.05;
+
+fn irr_elsewhere() -> f64 {
+    if mates_on() { IRR_ELSEWHERE } else { IRR_ELSEWHERE_PLACED }
+}
 
 /// genotype by the chance of every read given where reads can start: a long allele leaves few
 /// spanning reads and many flanking reads up to its length, so flanking reads count as well
@@ -703,47 +731,80 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
     if allowed.is_empty() {
         allowed = (0..=lcall).collect();
     }
+    let elsewhere = irr_elsewhere();
+    // chance of each read count under each length, worked out once per table (the search goes over
+    // up to 36,000 pairs of lengths)
+    struct Chances<'a> {
+        pos: &'a [Positions],
+        total: Vec<f64>,
+        span: Vec<Vec<f64>>,
+        bound: Vec<Vec<f64>>,
+        foreign: Vec<Vec<f64>>,
+    }
+    let chances = |t: &'_ [Positions]| -> (Vec<f64>, [Vec<Vec<f64>>; 3]) {
+        let ls = 0..=lmax;
+        (
+            ls.clone().map(|l| total_in(t, l)).collect(),
+            [
+                sp.keys().map(|&c| ls.clone().map(|l| n_span_in(t, c, l)).collect()).collect(),
+                fl.keys().map(|&b| ls.clone().map(|l| n_bound_in(t, b, l)).collect()).collect(),
+                // a read of another sequence comes only from an allele no read spans
+                fo.keys().map(|&b| ls.clone().map(|l| if sp.contains_key(&l) { 0.0 } else { n_bound_in(t, b, l) }).collect()).collect(),
+            ],
+        )
+    };
+    fn with(pos: &[Positions], c: (Vec<f64>, [Vec<Vec<f64>>; 3])) -> Chances<'_> {
+        let (total, [span, bound, foreign]) = c;
+        Chances { pos, total, span, bound, foreign }
+    }
     // allele i of g reads its chances from table ts[i]
-    let ll_in = |g: &[u32], ts: [&[Positions]; 2]| -> f64 {
-        let tot: f64 = g.iter().enumerate().map(|(i, &l)| total_in(ts[i], l)).sum();
+    let ll_in = |g: &[u32], ts: [&Chances; 2]| -> f64 {
+        let sum = |f: &dyn Fn(&Chances, usize) -> f64| -> f64 { g.iter().enumerate().map(|(i, &l)| f(ts[i], l as usize)).sum() };
+        let tot: f64 = sum(&|t, l| t.total[l]);
         if tot <= 0.0 {
             return f64::NEG_INFINITY;
         }
         let k = |n: f64| ((1.0 - POS_NOISE) * n / tot + POS_NOISE / 100.0).log10();
         let mut s = 0.0;
-        for (&c, &m) in &sp {
-            s += m as f64 * k(g.iter().enumerate().map(|(i, &l)| n_span_in(ts[i], c, l)).sum());
+        for (j, &m) in sp.values().enumerate() {
+            s += m as f64 * k(sum(&|t, l| t.span[j][l]));
         }
-        for (&b, &m) in &fl {
-            s += m as f64 * k(g.iter().enumerate().map(|(i, &l)| n_bound_in(ts[i], b, l)).sum());
+        for (j, &m) in fl.values().enumerate() {
+            s += m as f64 * k(sum(&|t, l| t.bound[j][l]));
         }
-        // a read of another sequence comes only from an allele no read spans
-        for (&b, &m) in &fo {
-            s += m as f64 * k(g.iter().enumerate().filter(|(_, l)| !sp.contains_key(l)).map(|(i, &l)| n_bound_in(ts[i], b, l)).sum());
+        for (j, &m) in fo.values().enumerate() {
+            s += m as f64 * k(sum(&|t, l| t.foreign[j][l]));
         }
         if irr > 0 {
             // a read inside the repeat may come from the same unit elsewhere in the genome
             // (1000G: TCF4 with 9 such reads and clean spanning reads of 11 and 23 copies)
-            let n: f64 = g.iter().enumerate().map(|(i, &l)| ts[i][l as usize].inside).sum();
-            s += irr as f64 * ((1.0 - IRR_ELSEWHERE) * n / tot + IRR_ELSEWHERE).log10();
+            let n: f64 = sum(&|t, l| t.pos[l].inside);
+            s += irr as f64 * ((1.0 - elsewhere) * n / tot + elsewhere).log10();
         }
         s
     };
+    let one = with(&pos, chances(&pos));
+    let two = pair_tabs.as_ref().map(|[a, b]| [with(a, chances(a)), with(b, chances(b))]);
     let hp = het_prior();
     let ll = |g: &[u32]| -> f64 {
-        let x = match &pair_tabs {
+        let x = match &two {
             Some([a, b]) if g.len() == 2 => ll_in(g, [a, b]).max(ll_in(g, [b, a])),
-            _ => ll_in(g, [&pos, &pos]),
+            _ => ll_in(g, [&one, &one]),
         };
         if g.len() == 2 && g[0] != g[1] { x + hp } else { x }
     };
     let mut best: (f64, Vec<u32>) = (f64::NEG_INFINITY, vec![]);
     let mut second = f64::NEG_INFINITY;
+    let mut near: Vec<(f64, [u32; 2])> = vec![];
     if !sp.is_empty() || !fl.is_empty() {
         for (i, &a) in allowed.iter().enumerate() {
             let gs: Vec<Vec<u32>> = if ploidy == 1 { vec![vec![a]] } else { allowed[i..].iter().map(|&b| vec![a, b]).collect() };
             for g in gs {
                 let l = ll(&g);
+                // the first best is often far off: kept while within reach of it, sorted out below
+                if g.len() == 2 && l >= best.0 - 0.83 {
+                    near.push((l, [g[0], g[1]]));
+                }
                 if l > best.0 {
                     second = best.0;
                     best = (l, g);
@@ -753,7 +814,15 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
             }
         }
     }
-    let g = best.1;
+    let mut g = best.1;
+    // two alleles no read spans: the reads inside the repeat give their joint length, not how it
+    // divides. When equal lengths fit as well they are the call, and the interval holds the rest
+    if ci_both() && irr > 0 && g.len() == 2 && !g.iter().any(|a| sp.contains_key(a)) {
+        let even = near.iter().filter(|x| x.1[0] == x.1[1] && x.0 >= best.0 - 0.83).max_by(|x, y| x.0.total_cmp(&y.0));
+        if let Some((_, p)) = even {
+            g = p.to_vec();
+        }
+    }
     // 95 % interval per allele: chi-square 3.84 / 2 in ln = 0.83 in log10. Over every length,
     // not only the allowed ones: the rule for allowed alleles guards the call against noise, but
     // an allele it leaves out can still fit the reads (1000G NA10846 C9ORF72: 25 spanning reads
@@ -767,7 +836,7 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
     // 21846 diploid calls, RFC1 67, TBP 46)
     let n_hom = g.first().and_then(|a| sp.get(a)).copied().unwrap_or(0);
     let thr = if few_span() && g.len() == 2 && g[0] == g[1] && 0.5f64.powi(n_hom as i32) >= 0.05 { 0.83 + n_hom as f64 * 2f64.log10() } else { 0.83 };
-    let ci: Vec<[u32; 2]> = (0..g.len())
+    let mut ci: Vec<[u32; 2]> = (0..g.len())
         .map(|i| {
             let inside: Vec<u32> = ci_over
                 .iter()
@@ -781,6 +850,15 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
             [inside.first().copied().unwrap_or(g[i]).min(g[i]), inside.last().copied().unwrap_or(g[i]).max(g[i])]
         })
         .collect();
+    // both alleles together: with two long alleles no read tells how the reads inside the repeat
+    // divide between them, so one can be longer as far as the other is shorter
+    if ci_both() && irr > 0 && ci.len() == 2 {
+        for (_, p) in near.iter().filter(|x| x.0 >= best.0 - 0.83) {
+            for i in 0..2 {
+                ci[i] = [ci[i][0].min(p[i]), ci[i][1].max(p[i])];
+            }
+        }
+    }
     let evidence = if g.iter().all(|a| sp.get(a).is_some_and(|&n| n > 0)) {
         "spanning"
     } else if irr > 0 && g.iter().any(|&a| pos[a as usize].inside > 0.0) {
@@ -857,6 +935,111 @@ fn irr_anchored() -> bool {
 
 fn split_atxn() -> bool {
     std::env::var("LOCI_STR_SPLIT_ATXN").map(|v| v != "0").unwrap_or(true)
+}
+
+/// A read with a long allele fits a locus whose reference repeat is longer better than its own:
+/// bwa places it there, its mate stays at the true locus (1000G HG02784 ATXN3 11/35: the reads
+/// with 35 CAG lie at TCF4, 24 copies in the reference, and none of them was seen at ATXN3).
+/// LOCI_STR_MATES=0 leaves these reads out, as before
+fn mates_on() -> bool {
+    std::env::var("LOCI_STR_MATES").map(|v| v != "0").unwrap_or(true)
+}
+
+/// Long alleles also land outside the catalog (RFC1: on chr2 and chr13, 17 reads per 1000G sample).
+/// Where a read of a locus has its mate at a place whose reference holds the same unit, that place
+/// is read too.
+/// LOCI_STR_MATES_FAR=0: only the places of the catalog
+fn mates_far() -> bool {
+    std::env::var("LOCI_STR_MATES_FAR").map(|v| v != "0").unwrap_or(true)
+}
+
+/// is a mapped read at the locus one whose mate should hold the repeat? it stands within an insert
+/// length and points to it
+fn faces(l: &catalog::Locus, pos: usize, len: usize, forward: bool) -> bool {
+    if forward { pos < l.end && pos + WINDOW > l.start } else { pos + len > l.start && pos < l.end + WINDOW }
+}
+
+/// the loci a read belongs to by its mate alone, with its sequence on the forward strand there
+fn by_mate(r: &input::Read, loci: &[catalog::Locus], regions: &[Region], rids: &[usize]) -> Vec<(usize, Vec<u8>)> {
+    let Some((mrid, mpos)) = r.mate else { return vec![] };
+    if r.flags & 0x1 == 0 || r.flags & FLAG_MATE_UNMAPPED != 0 {
+        return vec![];
+    }
+    let fwd = r.flags & FLAG_MATE_REVERSE == 0;
+    (0..loci.len()).filter(|&i| {
+        let rg = &regions[i];
+        let away = r.flags & FLAG_UNMAPPED != 0 || r.rid != mrid || r.pos >= rg.end || r.pos + r.seq.len() <= rg.start;
+        mrid == rids[i] && away && faces(&loci[i], mpos, r.seq.len(), fwd)
+    }).map(|i| {
+        // the two reads of a pair face each other
+        let seq = r.seq.to_ascii_uppercase();
+        (i, if fwd != (r.flags & FLAG_REVERSE != 0) { revcomp(&seq) } else { seq })
+    }).collect()
+}
+
+/// (locus, reference id, position) of the mate of a well placed read that faces a repeat, when the
+/// mate is mapped outside every locus window
+fn far_mate(r: &input::Read, loci: &[catalog::Locus], regions: &[Region], rids: &[usize]) -> Option<(usize, usize, usize)> {
+    let (mrid, mpos) = r.mate?;
+    if r.flags & 0x1 == 0 || r.flags & (FLAG_UNMAPPED | FLAG_MATE_UNMAPPED) != 0 || r.mapq < 20 {
+        return None;
+    }
+    let i = (0..loci.len()).find(|&i| r.rid == rids[i] && faces(&loci[i], r.pos, r.seq.len(), r.flags & FLAG_REVERSE == 0))?;
+    let inside = regions.iter().zip(rids).any(|(rg, id)| *id == mrid && mpos < rg.end && mpos + r.seq.len() > rg.start);
+    (!inside).then_some((i, mrid, mpos))
+}
+
+/// longest run of whole units in a stretch, in bases
+fn unit_run(seq: &[u8], unit: &[u8]) -> usize {
+    let (u, mut best) = (unit.len(), 0);
+    for phase in 0..u.min(seq.len()) {
+        let mut run = 0;
+        for w in seq[phase..].chunks_exact(u) {
+            run = if w.iter().zip(unit).all(|(b, c)| catalog::fits(*c, *b)) { run + u } else { 0 };
+            best = best.max(run);
+        }
+    }
+    best
+}
+
+/// the places where the mates of a locus lie and the reference holds the unit of its repeat, by
+/// position. The check of the reference keeps out places that only collect junk: chr2:32.9 Mb
+/// holds the poly-G reads of the whole genome (100 MB in a 30x CRAM) and mates of 23 loci
+fn homes(mut away: Vec<(usize, usize, usize)>, loci: &[catalog::Locus], h: &input::Header, reference: &str) -> std::io::Result<Vec<(usize, usize, usize)>> {
+    away.sort_unstable();
+    let mut at: Vec<(usize, usize, usize, usize)> = vec![];
+    for (i, rid, pos) in away {
+        match at.last_mut() {
+            Some(g) if g.0 == i && g.1 == rid && pos <= g.3 + 1000 => g.3 = pos,
+            _ => at.push((i, rid, pos, pos)),
+        }
+    }
+    let mut good = vec![];
+    for (i, rid, a, b) in at {
+        let c = &h.contigs[rid];
+        let (s, e) = (a.saturating_sub(HOME_AROUND), (b + 2 * HOME_AROUND).min(c.len));
+        if s >= e {
+            continue;
+        }
+        let w = input::fasta_region(reference, &c.name, s, e)?;
+        let back = revcomp(&w);
+        if loci[i].repeats().any(|r| r.seq.len() > 1 && unit_run(&w, &r.seq).max(unit_run(&back, &r.seq)) >= HOME_RUN) {
+            good.push((rid, a, b + 1));
+        }
+    }
+    good.sort_unstable();
+    let mut out: Vec<(usize, usize, usize)> = vec![];
+    for (rid, a, b) in good {
+        match out.last_mut() {
+            Some(o) if o.0 == rid && a <= o.2 => o.2 = o.2.max(b),
+            _ => out.push((rid, a, b)),
+        }
+    }
+    Ok(out)
+}
+
+fn revcomp(s: &[u8]) -> Vec<u8> {
+    s.iter().rev().map(|b| match b { b'A' => b'T', b'C' => b'G', b'G' => b'C', b'T' => b'A', x => *x }).collect()
 }
 
 /// LOCI_STR_SPLIT_FMR1=0 splits TBP only and gives the interval as the sum of the stretches, as
@@ -1026,11 +1209,31 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
     let mut lone: Vec<Vec<bool>> = vec![vec![]; loci.len()];
     let anchored = irr_anchored();
     let mut dropped = 0u64;
+    let mates = mates_on();
+    let far = mates && mates_far();
+    let mut away = vec![];
+    let mut rescued = vec![0usize; loci.len()];
     // reads of all loci in one pass; a read goes to every locus window it overlaps
     let rids: Vec<usize> = regions.iter().map(|rg| h.contigs.iter().position(|c| c.name == rg.contig).unwrap_or(usize::MAX)).collect();
-    let seen = input::for_each_read_in(o.input, Some(o.reference), &regions, o.threads, |r| {
+    let seen = input::reads_in(o.input, Some(o.reference), &regions, mates, o.threads, |r| {
         if r.flags & (FLAG_SECONDARY | FLAG_SUPPL | FLAG_DUP | FLAG_QCFAIL) != 0 {
             dropped += 1;
+            return;
+        }
+        // a read placed elsewhere (or not at all) whose mate stands at a locus and faces its repeat
+        if mates {
+            for (i, seq) in by_mate(&r, &loci, &regions, &rids) {
+                per[i].push(seq);
+                lone[i].push(false);
+                rescued[i] += 1;
+            }
+            if far {
+                if let Some(t) = far_mate(&r, &loci, &regions, &rids) {
+                    away.push(t);
+                }
+            }
+        }
+        if r.flags & FLAG_UNMAPPED != 0 {
             return;
         }
         use noodles::sam::alignment::record::cigar::op::Kind;
@@ -1043,7 +1246,26 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         }
     })
     .map_err(|e| input::fail_code(o.input, Some(o.reference), e))?;
-    step.end(json!({"records": seen, "dropped_secondary_supplementary_duplicate_qcfail": dropped, "reads_per_locus": per.iter().map(|v| v.len()).collect::<Vec<_>>()}));
+    // the places outside the catalog with the mates of reads at a locus
+    let homes = homes(away, &loci, &h, o.reference).map_err(|e| ("LO-E017", format!("{}: {e}", o.reference)))?;
+    let mut far_seen = 0;
+    if !homes.is_empty() {
+        let at: Vec<Region> = homes.iter().map(|x| Region { contig: h.contigs[x.0].name.clone(), start: x.1, end: x.2 }).collect();
+        runlog::decision("repeats_reads", "homes", &at.iter().map(|x| format!("{}:{}-{}", x.contig, x.start + 1, x.end)).collect::<Vec<_>>().join(" "), "mates of reads at a locus lie there and the reference holds its unit", json!({"places": at.len()}));
+        far_seen = input::reads_in(o.input, Some(o.reference), &at, true, o.threads, |r| {
+            if r.flags & (FLAG_SECONDARY | FLAG_SUPPL | FLAG_DUP | FLAG_QCFAIL) != 0 {
+                dropped += 1;
+                return;
+            }
+            for (i, seq) in by_mate(&r, &loci, &regions, &rids) {
+                per[i].push(seq);
+                lone[i].push(false);
+                rescued[i] += 1;
+            }
+        })
+        .map_err(|e| input::fail_code(o.input, Some(o.reference), e))?;
+    }
+    step.end(json!({"records": seen + far_seen, "dropped_secondary_supplementary_duplicate_qcfail": dropped, "reads_per_locus": per.iter().map(|v| v.len()).collect::<Vec<_>>(), "reads_by_mate_per_locus": rescued}));
 
     let step = runlog::begin("repeats_call");
     let mut refwins = vec![];
@@ -1061,7 +1283,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
             // lengths (1000G, 299 samples: 57 wrong with flank reads, 2 with all reads)
             let all = sex_from_all_reads();
             let med = |x: bool| {
-                let mut v: Vec<f64> = loci.iter().zip(&evs).zip(&per).filter(|((l, _), _)| (l.contig.trim_start_matches("chr") == "X") == x).map(|((_, e), r)| if all { r.len() as f64 } else { e.flank_reads as f64 }).collect();
+                let mut v: Vec<f64> = loci.iter().zip(&evs).zip(&per).zip(&rescued).filter(|(((l, _), _), _)| (l.contig.trim_start_matches("chr") == "X") == x).map(|(((_, e), r), u)| if all { (r.len() - u) as f64 } else { e.flank_reads as f64 }).collect();
                 v.sort_by(f64::total_cmp);
                 if v.is_empty() { 0.0 } else { v[v.len() / 2] }
             };
@@ -1098,6 +1320,48 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_placed_at_another_locus_counts_where_its_mate_stands() {
+        // as ATXN3 and TCF4 in 1000G HG02784: the long CAG allele of one lies at the other
+        let loci = catalog::parse(r#"[{"LocusId":"A","LocusStructure":"(CAG)*","ReferenceRegion":"1:5000-5030"},{"LocusId":"B","LocusStructure":"(CTG)*","ReferenceRegion":"2:9000-9072"}]"#).unwrap();
+        let regions: Vec<Region> = loci.iter().map(|l| Region { contig: l.contig.clone(), start: l.start - WINDOW, end: l.end + WINDOW }).collect();
+        let read = |flags: u16, rid: usize, pos: usize, mate: Option<(usize, usize)>| input::Read { rid, flags, mate, mapq: 60, pos, cigar: vec![], seq: b"CTGCTGA".to_vec(), qual: vec![30; 7], name: vec![] };
+        // mate on the forward strand left of A: the read faces it, so it is the reverse strand
+        assert_eq!(by_mate(&read(0x1, 1, 9000, Some((0, 4800))), &loci, &regions, &[0, 1]), vec![(0, b"TCAGCAG".to_vec())]);
+        assert_eq!(by_mate(&read(0x1 | FLAG_REVERSE, 1, 9000, Some((0, 4800))), &loci, &regions, &[0, 1]), vec![(0, b"CTGCTGA".to_vec())]);
+        // the mate points away from the repeat, the read stands at the locus, or has no mate
+        assert!(by_mate(&read(0x1 | FLAG_MATE_REVERSE, 1, 9000, Some((0, 4800))), &loci, &regions, &[0, 1]).is_empty());
+        assert!(by_mate(&read(0x1, 0, 5000, Some((0, 4800))), &loci, &regions, &[0, 1]).is_empty());
+        assert!(by_mate(&read(0x1 | FLAG_MATE_UNMAPPED, 1, 9000, Some((0, 4800))), &loci, &regions, &[0, 1]).is_empty());
+        // the mate of a read at A lies outside the catalog
+        assert_eq!(far_mate(&read(0x1, 0, 4800, Some((1, 500_000))), &loci, &regions, &[0, 1]), Some((0, 1, 500_000)));
+        assert_eq!(far_mate(&read(0x1, 0, 4800, Some((1, 9000))), &loci, &regions, &[0, 1]), None);
+    }
+
+    #[test]
+    fn two_long_alleles_are_not_read_as_one_short_and_one_longer() {
+        // 1000G HG01199 RFC1, parents 9/36 and 10/43: no spanning read, 38 reads inside, bounds
+        // up to the 24 copies a read can show beside its flank; read as 24/58 before
+        let bounds: Vec<u32> = (2..=24).flat_map(|b| [b, b]).collect();
+        let v = genotype_pos("RFC1", b"AARRG", 11, &[], &bounds, &[], 38, 2, 150, 0, 0.1);
+        assert_eq!(v.genotype[0], v.genotype[1]);
+        assert!(v.genotype[0] > 35, "{:?}", v.genotype);
+        // how the length divides stays open
+        let ci = v.ci.unwrap();
+        assert!(ci[0][0] < 36 && ci[1][1] > v.genotype[1] + 20, "{ci:?}");
+        // no bound beyond what a read can show is expected, however long the allele
+        assert_eq!(positions(60, 5, 150).bounds, positions(600, 5, 150).bounds);
+    }
+
+    #[test]
+    fn a_home_holds_the_unit_in_the_reference() {
+        let r = b"ACGTTCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGTTACG";
+        assert_eq!(unit_run(r, b"CAG"), 33);
+        assert_eq!(unit_run(&revcomp(r), b"CTG"), 33);
+        assert_eq!(unit_run(b"AAAAGAAGGGAAAGGT", b"AARRG"), 15);
+        assert!(unit_run(b"GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG", b"CAG") < HOME_RUN);
+    }
 
     #[test]
     fn repeat_read_with_its_mate_elsewhere_is_left_out() {

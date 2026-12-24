@@ -11,6 +11,8 @@ pub struct Read {
     /// reference id (index in the header)
     pub rid: usize,
     pub flags: u16,
+    /// reference id and 0-based position of the mate
+    pub mate: Option<(usize, usize)>,
     pub mapq: u8,
     /// 0-based leftmost reference position
     pub pos: usize,
@@ -22,6 +24,8 @@ pub struct Read {
 }
 
 pub const FLAG_UNMAPPED: u16 = 0x4;
+pub const FLAG_MATE_UNMAPPED: u16 = 0x8;
+pub const FLAG_MATE_REVERSE: u16 = 0x20;
 pub const FLAG_REVERSE: u16 = 0x10;
 pub const FLAG_SECONDARY: u16 = 0x100;
 pub const FLAG_QCFAIL: u16 = 0x200;
@@ -85,19 +89,23 @@ pub fn header(path: &str, reference: Option<&str>) -> std::io::Result<Header> {
 }
 
 /// which reads to keep: (reference id, 0-based start, end) ranges; a read is kept when it overlaps one
-type Sel = Vec<(usize, usize, usize)>;
+struct Sel {
+    at: Vec<(usize, usize, usize)>,
+    /// also unmapped reads, which stand at the position of their mapped mate
+    mates: bool,
+}
 
 fn convert<R: noodles::sam::alignment::Record>(r: &R, sel: &Sel, header: &noodles::sam::Header) -> std::io::Result<Option<Read>> {
     let flags = r.flags()?.bits();
     let Some(rid) = r.reference_sequence_id(header).transpose()? else { return Ok(None) };
-    if !sel.iter().any(|x| x.0 == rid) || flags & FLAG_UNMAPPED != 0 {
+    if !sel.at.iter().any(|x| x.0 == rid) || flags & FLAG_UNMAPPED != 0 && !sel.mates {
         return Ok(None);
     }
     let Some(start) = r.alignment_start().transpose()? else { return Ok(None) };
-    if sel.len() > 1 || sel[0].1 > 0 || sel[0].2 < usize::MAX {
+    if sel.at.len() > 1 || sel.at[0].1 > 0 || sel.at[0].2 < usize::MAX {
         let a = start.get() - 1;
         let span = r.cigar().iter().filter_map(|o| o.ok()).filter(|o| matches!(o.kind(), Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch | Kind::Deletion | Kind::Skip)).map(|o| o.len()).sum::<usize>().max(1);
-        if !sel.iter().any(|x| x.0 == rid && a < x.2 && a + span > x.1) {
+        if !sel.at.iter().any(|x| x.0 == rid && a < x.2 && a + span > x.1) {
             return Ok(None);
         }
     }
@@ -110,7 +118,11 @@ fn convert<R: noodles::sam::alignment::Record>(r: &R, sel: &Sel, header: &noodle
     let seq: Vec<u8> = r.sequence().iter().collect();
     let qual: Vec<u8> = r.quality_scores().iter().collect::<std::io::Result<Vec<u8>>>()?;
     let name = r.name().map(|n| n.to_vec()).unwrap_or_default();
-    Ok(Some(Read { rid, flags, mapq, pos: start.get() - 1, cigar, seq, qual, name }))
+    let mate = match (r.mate_reference_sequence_id(header).transpose()?, r.mate_alignment_start().transpose()?) {
+        (Some(m), Some(p)) => Some((m, p.get() - 1)),
+        _ => None,
+    };
+    Ok(Some(Read { rid, flags, mate, mapq, pos: start.get() - 1, cigar, seq, qual, name }))
 }
 
 /// call `f` for every mapped read of contig `name`; returns the number of records looked at.
@@ -129,17 +141,22 @@ pub struct Region {
 }
 
 /// call `f` for every mapped read that overlaps one of the regions, in file order (each read once)
-pub fn for_each_read_in(path: &str, reference: Option<&str>, regions: &[Region], threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
+pub fn for_each_read_in(path: &str, reference: Option<&str>, regions: &[Region], threads: usize, f: impl FnMut(Read)) -> std::io::Result<u64> {
+    reads_in(path, reference, regions, false, threads, f)
+}
+
+/// as `for_each_read_in`, and with `mates` also the unmapped reads whose mate lies in a region
+pub fn reads_in(path: &str, reference: Option<&str>, regions: &[Region], mates: bool, threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
     let indexed = has_index(path);
     let mut seen = 0u64;
     if is_cram(path) {
-        return cram_parallel(path, reference, regions, indexed, threads.max(1), f);
+        return cram_parallel(path, reference, regions, mates, indexed, threads.max(1), f);
     }
     let workers = std::num::NonZero::new(threads.clamp(1, 8)).unwrap();
     let file = std::fs::File::open(path)?;
     let mut rd = noodles::bam::io::Reader::from(noodles::bgzf::io::MultithreadedReader::with_worker_count(workers, std::io::BufReader::with_capacity(4 << 20, file)));
     let h = rd.read_header()?;
-    let sel = selector(&h, regions)?;
+    let sel = selector(&h, regions, mates)?;
     if indexed {
         let index = noodles::bam::fs::read_associated_index(path).or_else(|_| {
             let alt = path.strip_suffix(".bam").map(|b| format!("{b}.bai")).unwrap_or_default();
@@ -147,7 +164,7 @@ pub fn for_each_read_in(path: &str, reference: Option<&str>, regions: &[Region],
         })?;
         // regions in file order, merged when less than 10 kb apart, so that no read (short or
         // long) can overlap two queries and come twice
-        let mut qs: Vec<(usize, usize, usize)> = sel.clone();
+        let mut qs: Vec<(usize, usize, usize)> = sel.at.clone();
         qs.sort();
         let mut merged: Vec<(usize, usize, usize)> = vec![];
         for q in qs {
@@ -162,7 +179,7 @@ pub fn for_each_read_in(path: &str, reference: Option<&str>, regions: &[Region],
             for r in rd.query(&h, &index, &region)?.records() {
                 let r = r?;
                 seen += 1;
-                if let Some(x) = convert(&r, &vec![(rid, a, b)], &h)? {
+                if let Some(x) = convert(&r, &Sel { at: vec![(rid, a, b)], mates }, &h)? {
                     f(x);
                 }
             }
@@ -180,14 +197,15 @@ pub fn for_each_read_in(path: &str, reference: Option<&str>, regions: &[Region],
 }
 
 /// the regions as reference ids of the header
-fn selector(h: &noodles::sam::Header, regions: &[Region]) -> std::io::Result<Sel> {
-    regions
+fn selector(h: &noodles::sam::Header, regions: &[Region], mates: bool) -> std::io::Result<Sel> {
+    let at = regions
         .iter()
         .map(|r| {
             let id = h.reference_sequences().get_index_of(r.contig.as_bytes()).ok_or_else(|| other(format!("contig {} not in header", r.contig)))?;
             Ok((id, r.start, r.end))
         })
-        .collect()
+        .collect::<std::io::Result<Vec<_>>>()?;
+    Ok(Sel { at, mates })
 }
 
 fn decode_container(c: &noodles::cram::io::reader::Container, repo: &noodles::fasta::Repository, h: &noodles::sam::Header, want: &Sel) -> std::io::Result<(u64, Vec<Read>)> {
@@ -286,12 +304,12 @@ impl noodles::fasta::repository::Adapter for Windows {
     }
 }
 
-fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], indexed: bool, threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
+fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], mates: bool, indexed: bool, threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
     use std::io::{Seek, SeekFrom};
     let file = std::fs::File::open(path)?;
     let mut rd = noodles::cram::io::Reader::new(std::io::BufReader::with_capacity(4 << 20, file));
     let h = rd.read_header()?;
-    let want = selector(&h, regions)?;
+    let want = selector(&h, regions, mates)?;
     // container offsets of the regions (with index), or every container (without)
     let mut spans: HashMap<Vec<u8>, Vec<(usize, usize)>> = HashMap::new();
     let mut contig_of: HashMap<u64, usize> = HashMap::new();
@@ -303,7 +321,7 @@ fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], indexe
             let Some(id) = r.reference_sequence_id() else { return false };
             let a = r.alignment_start().map(|p| p.get() - 1).unwrap_or(0);
             let b = a + r.alignment_span();
-            want.iter().any(|w| w.0 == id && (w.1 == 0 && w.2 == usize::MAX || (a < w.2 && b > w.1)))
+            want.at.iter().any(|w| w.0 == id && (w.1 == 0 && w.2 == usize::MAX || (a < w.2 && b > w.1)))
         };
         let chosen: Vec<&noodles::cram::crai::Record> = index.iter().filter(|r| hit(r)).collect();
         let offs: std::collections::BTreeSet<u64> = chosen.iter().map(|r| r.offset()).collect();

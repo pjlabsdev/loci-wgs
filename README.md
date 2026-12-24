@@ -31,7 +31,7 @@ In development, no release yet.
 
 The other 19 pharmacogenes fit the parents in 99.4 % of 3,797 gene calls (3 of 3,800 not determined for lack of reads).
 
-Not reliable yet, and marked so in the output: duplications and hybrids of CYP2D6, the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP, ATXN3), the phase of distant variants (CYP2B6).
+Not reliable yet, and marked so in the output: duplications and hybrids of CYP2D6, the exact length of repeats longer than a read (weakest: RFC1, TCF4, FMR1, CNBP), the phase of distant variants (CYP2B6).
 
 ## More
 

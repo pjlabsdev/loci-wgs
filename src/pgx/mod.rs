@@ -96,14 +96,46 @@ fn equal_odds(gene: &str, call: &[String; 2], equal: &[[String; 2]]) -> Vec<f64>
 /// and a second allele, as *4 leaves both positions open)
 pub const PARALOG_ERROR: f64 = 0.15;
 
-/// LOCI_PGX_PARALOG=0: the CYP2D7 base counts as any other read error, as before
-fn paralog_error() -> f64 {
-    if std::env::var("LOCI_PGX_PARALOG").map(|v| v != "0").unwrap_or(true) { PARALOG_ERROR } else { READ_ERROR }
+/// the same at a position not in cyp2d6::D7_NOISY. With 15 % everywhere, real variants in a third
+/// of the reads were put down to CYP2D7 (1000G HG03797, three copies, 42126611: 41 and 20 reads,
+/// called without it, the daughter has it on both chromosomes; NA19654 *35 as *2)
+pub const PARALOG_LOW: f64 = 0.06;
+
+/// LOCI_PGX_PARALOG=0: the CYP2D7 base counts as any other read error, as before.
+/// LOCI_PGX_PARALOG_SITE=0: the same rate at every position, as before
+fn paralog_error(pos: usize) -> f64 {
+    let on = |k: &str| std::env::var(k).map(|v| v != "0").unwrap_or(true);
+    if !on("LOCI_PGX_PARALOG") {
+        READ_ERROR
+    } else if cyp2d6::D7_NOISY.contains(&pos) || !on("LOCI_PGX_PARALOG_SITE") {
+        PARALOG_ERROR
+    } else {
+        PARALOG_LOW
+    }
 }
 
 /// LOCI_PGX_D7_COMMON=0: only the bases of the CYP2D7 reference count as misread, as before
 fn d7_common() -> bool {
     std::env::var("LOCI_PGX_D7_COMMON").map(|v| v != "0").unwrap_or(true)
+}
+
+/// positions outside CYP2D6 where reads of a similar sequence show the other base, gene and
+/// position (1-based): of 599 samples of 1000 Genomes 116, 5 and 4 show it in 10-30 % of the
+/// reads and none in 35 % or more, so none carries it. rs4020346 was called in 14 samples and
+/// made CYP4F2*17 of them in 9
+const MISREAD: &[(&str, usize)] = &[("CYP4F2", 15_878_886), ("CYP4F2", 15_878_920), ("RYR1", 38_505_932)];
+
+/// LOCI_PGX_MISREAD=0: the read error at these positions, as before
+fn misread_on() -> bool {
+    std::env::var("LOCI_PGX_MISREAD").map(|v| v != "0").unwrap_or(true)
+}
+
+/// the allele misread at a position and its rate
+fn misread(g: &defs::Gene, v: &defs::Variant) -> Option<(usize, f64)> {
+    if v.alleles.len() == 2 && MISREAD.contains(&(g.name.as_str(), v.pos)) {
+        return misread_on().then_some((1, PARALOG_ERROR));
+    }
+    paralog_allele(g, v).map(|a| (a, paralog_error(v.pos)))
 }
 
 /// the allele of a CYP2D6 variant that is the CYP2D7 base there (None elsewhere or with
@@ -234,6 +266,10 @@ pub struct GeneCall {
     /// CYP2D6: copies from depth and from the CYP2D6/CYP2D7 base shares (LOCI_PGX_CYP2D6_CN)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_number: Option<cyp2d6::CopyNumber>,
+    /// CYP2D6 with three or more whole genes: three different alleles that explain the reads far
+    /// better than the diplotype, which can name only two. The phenotype is then left out
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub three: Vec<String>,
     #[serde(skip)]
     pub shares: Vec<Share>,
     /// phenotype after CPIC, when the folder of the definitions holds the tables (`phenotype/`)
@@ -260,6 +296,65 @@ pub struct Share {
 }
 /// log10 likelihood a share of the copies needs over the next one, else both are named
 const SHARE_LOD: f64 = 2.0;
+
+/// log10 likelihood three different alleles need over the best two (1000G: of 67 samples with
+/// three or more whole CYP2D6 genes a mother and her child reach 8.6 and 5.3, no other 1.0)
+const THREE_LOD: f64 = 3.0;
+
+/// LOCI_PGX_THREE=0: a third allele goes unmentioned, as before
+fn three_on() -> bool {
+    std::env::var("LOCI_PGX_THREE").map(|v| v != "0").unwrap_or(true)
+}
+
+/// three alleles on `n` copies that explain the reads THREE_LOD better than any two; one of them
+/// is an allele of the best pair. Empty when two are enough
+fn third_allele(haps: &[(usize, Vec<usize>)], prob: &[Vec<f64>], frags: &[Vec<(usize, usize)>], n: usize) -> Vec<usize> {
+    // read pairs that show the same count together, haplotypes that read the same count once
+    let mut kinds: std::collections::BTreeMap<&Vec<(usize, usize)>, (usize, f64)> = Default::default();
+    for (t, f) in frags.iter().enumerate() {
+        kinds.entry(f).or_insert((t, 0.0)).1 += 1.0;
+    }
+    let kinds: Vec<(usize, f64)> = kinds.into_values().collect();
+    let mut uniq: Vec<(usize, Vec<f64>)> = vec![];
+    for (h, p) in haps.iter().zip(prob) {
+        let v: Vec<f64> = kinds.iter().map(|k| p[k.0]).collect();
+        if !uniq.iter().any(|u| u.1 == v) {
+            uniq.push((h.0, v));
+        }
+    }
+    let ll = |parts: &[(usize, usize)]| -> f64 {
+        kinds.iter().enumerate().map(|(t, k)| k.1 * (parts.iter().map(|&(h, c)| c as f64 * uniq[h].1[t]).sum::<f64>() / n as f64).log10()).sum()
+    };
+    let m = uniq.len();
+    let mut two = (f64::NEG_INFINITY, [0, 0]);
+    for x in 0..m {
+        for y in x..m {
+            for a in 1..n {
+                let l = ll(&[(x, a), (y, n - a)]);
+                if l > two.0 {
+                    two = (l, [x, y]);
+                }
+            }
+        }
+    }
+    let mut best = (two.0 + THREE_LOD, vec![]);
+    for i in two.1 {
+        for x in 0..m {
+            for y in x + 1..m {
+                for a in 1..n - 1 {
+                    for b in 1..n - a {
+                        let l = ll(&[(i, a), (x, b), (y, n - a - b)]);
+                        if l > best.0 {
+                            best = (l, vec![uniq[i].0, uniq[x].0, uniq[y].0]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best.1.sort_unstable();
+    best.1
+}
 
 #[derive(Serialize)]
 pub struct PgxResult {
@@ -341,9 +436,9 @@ fn edit(a: &[u8], b: &[u8]) -> usize {
 /// genotype log10 likelihoods of a position from its reads per allele: gl[a][b]
 /// `par`: the allele that is the CYP2D7 base at a position where CYP2D6 and CYP2D7 differ; a
 /// read shows it without carrying it at the rate PARALOG_ERROR
-fn genotype_lik(reads: &[u32], err: f64, par: Option<usize>) -> Vec<Vec<f64>> {
+fn genotype_lik(reads: &[u32], err: f64, par: Option<(usize, f64)>) -> Vec<Vec<f64>> {
     let n = reads.len();
-    let p = |k: usize, a: usize| if k == a { 1.0 - err } else if par == Some(k) { paralog_error() } else { err / (n - 1).max(1) as f64 };
+    let p = |k: usize, a: usize| if k == a { 1.0 - err } else if let Some((_, e)) = par.filter(|x| x.0 == k) { e } else { err / (n - 1).max(1) as f64 };
     (0..n).map(|a| (0..n).map(|b| reads.iter().enumerate().map(|(k, &c)| c as f64 * (0.5 * p(k, a) + 0.5 * p(k, b)).log10()).sum()).collect()).collect()
 }
 
@@ -433,7 +528,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         obs.push(counts);
         others.push(if untested_open() { other } else { 0 });
     }
-    let par: Vec<Option<usize>> = g.variants.iter().map(|v| paralog_allele(g, v)).collect();
+    let par: Vec<Option<(usize, f64)>> = g.variants.iter().map(|v| misread(g, v)).collect();
     let gls: Vec<Vec<Vec<f64>>> = obs.iter().zip(&g.variants).zip(&par).map(|((c, v), &q)| genotype_lik(c, error_at(v), q)).collect();
     // every pair of named alleles: at each position the best genotype the pair allows
     let na = g.alleles.len();
@@ -457,6 +552,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
     let mut dose = vec![vec![1usize; na]; na];
     type Shares = Box<dyn Fn(usize, usize) -> Share>;
     let mut share: Option<Shares> = None;
+    let mut three: Vec<String> = vec![];
     if combination {
         // reported per variant below
     } else if phase_by_pairs() {
@@ -512,7 +608,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         let p = |h: &(usize, Vec<usize>), v: usize, k: usize| {
             let n = g.variants[v].alleles.len();
             let e = error_at(&g.variants[v]);
-            let hit = |x: usize| if x == k { 1.0 - e } else if par[v] == Some(k) { paralog_error() } else { e / (n - 1).max(1) as f64 };
+            let hit = |x: usize| if x == k { 1.0 - e } else if let Some((_, e)) = par[v].filter(|x| x.0 == k) { e } else { e / (n - 1).max(1) as f64 };
             if h.1.is_empty() { g.alleles[h.0].allows[v].iter().map(|&x| hit(x)).fold(0.0, f64::max) } else { hit(h.1[v]) }
         };
         let prob: Vec<Vec<f64>> = haps.iter().map(|h| frags.iter().map(|f| f.iter().map(|&(v, k)| p(h, v, k)).product()).collect()).collect();
@@ -535,6 +631,9 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
                     }
                 }
             }
+        }
+        if three_on() && dup.whole > 2 && dup.star36 + dup.star68 == 0 {
+            three = third_allele(&haps, &prob, &frags, dup.whole).iter().map(|&i| g.alleles[i].name.clone()).collect();
         }
         if dup.whole > 2 || dup.star36 + dup.star68 > 0 {
             // reads in exon 1 are also those of *68
@@ -675,6 +774,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         variants,
         copy_number: None,
         shares,
+        three,
         phenotype: None,
     }
 }
@@ -827,7 +927,7 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
         // the untested alleles are looked up by their plain names, hybrids and copies come after
         let (plain, plain_equal) = (c.diplotype.clone(), c.equal.clone());
         let mut cn = cn;
-        if let Some(n) = cn.as_mut().filter(|n| cyp2d6::hybrids_on() && (n.called() > 2 || n.hybrids() != (0, 0))) {
+        if let Some(n) = cn.as_mut().filter(|n| cyp2d6::hybrids_on() && (n.called() > 2 || n.hybrids() != (0, 0) || n.star13() > 0)) {
             // the call and its equals: as two copies they explain the reads alike, with the copies
             // shared out often not (*1/*2x2 against *34/*39x2). One that leaves more hybrids
             // without a partner or falls behind by SHARE_LOD goes
@@ -850,9 +950,18 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
             n.unnamed = Some(left);
             runlog::decision("pgx_call", &g.name, &c.diplotype.join("/"), "copies shared out between the alleles, *36 named with *10 and *68 with *4", json!({"alleles": plain, "whole_genes": n.called(), "star36_star68": n.hybrids(), "unnamed": left}));
         }
+        if cn.as_ref().is_some_and(|n| cyp2d6::hybrids_on() && n.single_star36()) {
+            for d in std::iter::once(&c.diplotype).chain(&c.equal).cloned().collect::<Vec<_>>() {
+                if let Some(i) = d.iter().position(|a| a == "*10") {
+                    let mut e = d.clone();
+                    e[i] = "*36".to_string();
+                    c.equal.push(e);
+                }
+            }
+        }
         // more than two copies that are not named leave the phenotype open
         let open = cn.as_ref().is_some_and(|n| n.unnamed.map_or(n.cyp2d6 > 2, |x| x > 0));
-        c.phenotype = if open { None } else { phenotype::Table::load(o.defs, &g.name).map(|t| if c.combination { t.of_variants(&c.diplotype) } else { t.of(&c.diplotype, &c.equal) }) };
+        c.phenotype = if open || !c.three.is_empty() { None } else { phenotype::Table::load(o.defs, &g.name).map(|t| if c.combination { t.of_variants(&c.diplotype) } else { t.of(&c.diplotype, &c.equal) }) };
         // a gene that is gone has no reads by itself
         if cn.as_ref().is_none_or(|n| n.cyp2d6 > 0) && untested_open() {
             let t = phenotype::Table::load(o.defs, &g.name);
@@ -871,7 +980,9 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
         }
         c.copy_number = cn;
         if prior() && odds_on() && !c.combination && !c.equal.is_empty() {
-            c.equal_odds = equal_odds(&g.name, &c.diplotype, &c.equal);
+            // the counts hold no *36: they come last and get no odds
+            let n = c.equal.iter().position(|d| d.iter().any(|a| a == "*36")).unwrap_or(c.equal.len());
+            c.equal_odds = equal_odds(&g.name, &c.diplotype, &c.equal[..n]);
         }
         runlog::trace(&g.name, "diplotype", json!({"diplotype": c.diplotype, "lod": c.lod, "equal": c.equal, "unexplained": c.unexplained}));
         if !c.equal.is_empty() {
@@ -1004,15 +1115,45 @@ mod tests {
     }
 
     #[test]
+    fn three_alleles_on_three_copies() {
+        // three positions, alleles A, B, C each with a base of its own, pairs of reads that show
+        // one position; every position in a third of the reads
+        let hap = |i: usize| (i, (0..3).map(|v| usize::from(v == i)).collect::<Vec<_>>());
+        let haps: Vec<(usize, Vec<usize>)> = (0..3).map(hap).collect();
+        let frags = |counts: [(u32, u32); 3]| -> Vec<Vec<(usize, usize)>> {
+            counts.iter().enumerate().flat_map(|(v, &(r, a))| (0..r).map(move |_| vec![(v, 0)]).chain((0..a).map(move |_| vec![(v, 1)]))).collect()
+        };
+        let prob = |f: &[Vec<(usize, usize)>]| -> Vec<Vec<f64>> {
+            haps.iter().map(|h| f.iter().map(|x| x.iter().map(|&(v, k)| if h.1[v] == k { 0.98 } else { 0.02 }).product()).collect()).collect()
+        };
+        let f = frags([(40, 20), (40, 20), (40, 20)]);
+        assert_eq!(third_allele(&haps, &prob(&f), &f, 3), vec![0, 1, 2]);
+        // A twice and B once: two are enough
+        let f = frags([(20, 40), (40, 20), (60, 0)]);
+        assert!(third_allele(&haps, &prob(&f), &f, 3).is_empty());
+    }
+
+    #[test]
+    fn a_third_of_the_reads_is_a_variant_where_cyp2d7_is_rare() {
+        // 1000G HG03797, 42126611: 41 and 20 reads
+        let het = |e: f64| { let l = genotype_lik(&[41, 20], READ_ERROR, Some((1, e))); l[0][1] > l[0][0] };
+        assert!(het(PARALOG_LOW) && !het(PARALOG_ERROR));
+        assert_eq!((paralog_error(42_126_611), paralog_error(42_127_526)), (PARALOG_LOW, PARALOG_ERROR));
+        // CYP4F2 rs4020346, 1000G HG00502: 32 and 10 reads, neither parent carries it
+        let l = genotype_lik(&[32, 10], READ_ERROR, Some((1, PARALOG_ERROR)));
+        assert!(l[0][0] > l[0][1]);
+    }
+
+    #[test]
     fn cyp2d7_base_reads_do_not_make_a_heterozygote() {
         // NA12400 (*4 with *68): 54 reads CYP2D6 base, 17 CYP2D7 base at 42127526
         let reads = [54, 17];
-        let gl = genotype_lik(&reads, READ_ERROR, Some(1));
+        let gl = genotype_lik(&reads, READ_ERROR, Some((1, PARALOG_ERROR)));
         assert!(gl[0][0] > gl[0][1]);
         let gl = genotype_lik(&reads, READ_ERROR, None);
         assert!(gl[0][1] > gl[0][0]);
         // a real heterozygote stays one: 21 and 22 reads (42128945 in the same sample)
-        let gl = genotype_lik(&[22, 21], READ_ERROR, Some(1));
+        let gl = genotype_lik(&[22, 21], READ_ERROR, Some((1, PARALOG_ERROR)));
         assert!(gl[0][1] > gl[0][0] + 5.0);
         assert_eq!(cyp2d6::d7_base(42127526), Some(b'T'));
         assert_eq!(cyp2d6::d7_base(42128945), None);

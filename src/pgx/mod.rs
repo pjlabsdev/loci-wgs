@@ -213,10 +213,32 @@ pub struct GeneCall {
     /// CYP2D6: copies from depth and from the CYP2D6/CYP2D7 base shares (LOCI_PGX_CYP2D6_CN)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_number: Option<cyp2d6::CopyNumber>,
+    #[serde(skip)]
+    pub shares: Vec<Share>,
     /// phenotype after CPIC, when the folder of the definitions holds the tables (`phenotype/`)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phenotype: Option<phenotype::Phenotype>,
 }
+
+/// CYP2D6 beyond two genes: whole genes, *36 and *68
+#[derive(Clone, Copy, Default)]
+pub struct Dup {
+    pub whole: usize,
+    pub star36: u32,
+    pub star68: u32,
+}
+
+/// CYP2D6 with three or more whole genes: how many of them each allele of the diplotype has
+#[derive(Clone, Debug)]
+pub struct Share {
+    pub copies: [usize; 2],
+    /// log10 likelihood of the reads with these copies
+    pub ll: f64,
+    /// the next share when the reads do not rule it out
+    pub next: Option<[usize; 2]>,
+}
+/// log10 likelihood a share of the copies needs over the next one, else both are named
+const SHARE_LOD: f64 = 2.0;
 
 #[derive(Serialize)]
 pub struct PgxResult {
@@ -338,7 +360,10 @@ fn novel_gain(gl: &[Vec<f64>], a: &[usize], b: &[usize]) -> f64 {
 /// one gene: reads per allele at each position, then the diplotype
 /// `copies`: whole copies of the gene (2 except CYP2D6 with LOCI_PGX_CYP2D6_CN): 1 calls one
 /// haplotype (the other chromosome *5), 3 or more a pair with one of them duplicated (*2x2)
-fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copies: usize) -> GeneCall {
+/// `dup`: what the two alleles of the call share out: whole copies beyond two and hybrids.
+/// The alleles are called as two copies first: calling three at once let rare alleles take up the
+/// uneven shares (200 trios of 1000 Genomes, CYP2D6 consistent by allele: 197 against 183)
+fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copies: usize, dup: Dup) -> GeneCall {
     // candidate sequences per position: the VCF allele between the reference flanks
     let mut obs = vec![];
     let mut others = vec![];
@@ -409,6 +434,8 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
     let mut all: Vec<(f64, usize, usize)> = vec![];
     // copies of the first allele of each pair (with more than two copies)
     let mut dose = vec![vec![1usize; na]; na];
+    type Shares = Box<dyn Fn(usize, usize) -> Share>;
+    let mut share: Option<Shares> = None;
     if combination {
         // reported per variant below
     } else if phase_by_pairs() {
@@ -488,6 +515,39 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
                 }
             }
         }
+        if dup.whole > 2 || dup.star36 + dup.star68 > 0 {
+            // reads in exon 1 are also those of *68
+            let counts: Vec<bool> = frags.iter().map(|f| dup.star68 == 0 || f.iter().all(|&(v, _)| g.variants[v].pos < cyp2d6::EXON1.0)).collect();
+            let ten: Vec<bool> = g.alleles.iter().map(|a| a.name == "*10").collect();
+            let n = dup.whole.max(2);
+            // best share of the copies for each pair; the same allele twice shows no share, then
+            // evenly
+            share = Some(Box::new(move |i: usize, j: usize| {
+                let mut l: Vec<(f64, usize)> = (1..n).map(|m| (f64::NEG_INFINITY, m)).collect();
+                for (x, _) in haps.iter().enumerate().filter(|h| h.1 .0 == i) {
+                    for (y, _) in haps.iter().enumerate().filter(|h| h.1 .0 == j) {
+                        for t in l.iter_mut() {
+                            // the body of *36 is that of *10
+                            let (mut a, mut b) = (t.1 as f64, (n - t.1) as f64);
+                            match (ten[i], ten[j]) {
+                                (true, false) => a += dup.star36 as f64,
+                                (false, true) => b += dup.star36 as f64,
+                                _ => {}
+                            }
+                            let w = a / (a + b);
+                            t.0 = t.0.max(prob[x].iter().zip(&prob[y]).zip(&counts).filter(|z| *z.1).map(|((a, b), _)| (w * a + (1.0 - w) * b).log10()).sum());
+                        }
+                    }
+                }
+                l.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let of = |m: usize| [m, n - m];
+                if i == j {
+                    Share { copies: of(n / 2), ll: l[0].0, next: (n > 3).then(|| of(1)) }
+                } else {
+                    Share { copies: of(l[0].1), ll: l[0].0, next: l.get(1).filter(|x| l[0].0 - x.0 < SHARE_LOD).map(|x| of(x.1)) }
+                }
+            }));
+        }
         for (i, row) in best.iter().enumerate() {
             for (j, &ll) in row.iter().enumerate().skip(i) {
                 all.push((ll + gain(i, j), i, j));
@@ -528,6 +588,8 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
     }
     let (best_ll, bi, bj) = all.first().copied().unwrap_or((0.0, 0, 0));
     let equal: Vec<[String; 2]> = all.iter().skip(1).filter(|x| best_ll - x.0 < tie).take(20).map(|x| name(x.1, x.2)).collect();
+    // shares of the call, then of its equals
+    let shares: Vec<Share> = share.iter().flat_map(|f| all.iter().take(1).chain(all.iter().skip(1).filter(|x| best_ll - x.0 < tie).take(20)).map(|x| f(x.1, x.2))).collect();
     let next = all.iter().find(|x| best_ll - x.0 >= tie).map(|x| best_ll - x.0).unwrap_or(0.0);
     let alternatives: Vec<Alternative> = all.iter().filter(|x| best_ll - x.0 >= tie).take(5).map(|x| Alternative { diplotype: name(x.1, x.2), below_best: best_ll - x.0 }).collect();
     let label = |v: &defs::Variant| if v.rsid.is_empty() { v.hgvs.clone() } else { v.rsid.clone() };
@@ -590,6 +652,7 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
         read_as: None,
         variants,
         copy_number: None,
+        shares,
         phenotype: None,
     }
 }
@@ -722,14 +785,14 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
         let ws = rg.start.saturating_sub(FLANK + 50);
         let w = input::fasta_region(o.reference, &rg.contig, ws, rg.end + FLANK + 50).map_err(|e| ("LO-E017", format!("{}: {e}", o.reference)))?;
         let cn = if g.name == "CYP2D6" && d6_rid.is_some() { cyp2d6::copy_number(&d6_counts) } else { None };
-        // only the deletion goes into the diplotype for now: the hybrids *36+*10 and *68+*4 count as
-        // a third body copy, and calling them *10x2 or *4x2 lost trios (200 1000G trios, Mendel:
-        // with the deletion 155, with duplications too 132, without copy number 143)
+        // copies with the CYP2D6 body; LOCI_PGX_CYP2D6_HYBRID=0: at most two, as before (the
+        // hybrids *36+*10 and *68+*4 then count as a third copy, and *10x2 or *4x2 lost trios)
         let copies = cn.as_ref().map(|c| (c.cyp2d6 as usize).min(2)).unwrap_or(2);
-        let mut c = call_gene(g, reads, &w, ws, copies);
+        let dup = cn.as_ref().filter(|_| cyp2d6::hybrids_on()).map(|n| Dup { whole: n.called() as usize, star36: n.hybrids().0, star68: n.hybrids().1 }).unwrap_or_default();
+        let mut c = call_gene(g, reads, &w, ws, copies, dup);
         if copies == 1 && two_alleles(&c) {
             runlog::decision("pgx_call", &g.name, "two copies", "the depth gives one copy, the reads show two alleles", json!({"positions": c.unexplained}));
-            c = call_gene(g, reads, &w, ws, 2);
+            c = call_gene(g, reads, &w, ws, 2, Dup::default());
         }
         if let Some(n) = &cn {
             runlog::decision("pgx_call", &g.name, &format!("{} CYP2D6 copies", n.cyp2d6), "copies of CYP2D6 + CYP2D7 from depth, CYP2D6 among them from the reads with CYP2D6 bases at positions where the genes differ", json!(n));
@@ -739,13 +802,42 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
                 c.unexplained.clear();
             }
         }
-        // a duplicated or hybrid CYP2D6 is not named yet, so its phenotype stays open
-        c.phenotype = if cn.as_ref().is_some_and(|n| n.cyp2d6 > 2) { None } else { phenotype::Table::load(o.defs, &g.name).map(|t| if c.combination { t.of_variants(&c.diplotype) } else { t.of(&c.diplotype, &c.equal) }) };
+        // the untested alleles are looked up by their plain names, hybrids and copies come after
+        let (plain, plain_equal) = (c.diplotype.clone(), c.equal.clone());
+        let mut cn = cn;
+        if let Some(n) = cn.as_mut().filter(|n| cyp2d6::hybrids_on() && (n.called() > 2 || n.hybrids() != (0, 0))) {
+            // the call and its equals: as two copies they explain the reads alike, with the copies
+            // shared out often not (*1/*2x2 against *34/*39x2). One that leaves more hybrids
+            // without a partner or falls behind by SHARE_LOD goes
+            let mut all: Vec<([String; 2], u32, f64)> = vec![];
+            for (k, d) in std::iter::once(&plain).chain(&plain_equal).enumerate() {
+                let s = c.shares.get(k);
+                for x in s.map(|s| std::iter::once(Some(s.copies)).chain(s.next.map(Some)).collect()).unwrap_or(vec![None]) {
+                    let times = std::array::from_fn(|i| match x { Some(x) if x[i] > 1 => format!("{}x{}", d[i], x[i]), _ => d[i].clone() });
+                    let (d, left) = cyp2d6::name_hybrids(times, n);
+                    all.push((d, left, s.map_or(0.0, |s| s.ll)));
+                }
+            }
+            let left = all.iter().map(|x| x.1).min().unwrap_or(0);
+            all.retain(|x| x.1 == left);
+            let top = all.iter().map(|x| x.2).fold(f64::NEG_INFINITY, f64::max);
+            all.retain(|x| x.2 > top - SHARE_LOD);
+            let mut all = all.into_iter().map(|x| x.0);
+            c.diplotype = all.next().unwrap_or(plain.clone());
+            c.equal = all.collect();
+            n.unnamed = Some(left);
+            runlog::decision("pgx_call", &g.name, &c.diplotype.join("/"), "copies shared out between the alleles, *36 named with *10 and *68 with *4", json!({"alleles": plain, "whole_genes": n.called(), "star36_star68": n.hybrids(), "unnamed": left}));
+        }
+        // more than two copies that are not named leave the phenotype open
+        let open = cn.as_ref().is_some_and(|n| n.unnamed.map_or(n.cyp2d6 > 2, |x| x > 0));
+        c.phenotype = if open { None } else { phenotype::Table::load(o.defs, &g.name).map(|t| if c.combination { t.of_variants(&c.diplotype) } else { t.of(&c.diplotype, &c.equal) }) };
         // a gene that is gone has no reads by itself
         if cn.as_ref().is_none_or(|n| n.cyp2d6 > 0) && untested_open() {
             let t = phenotype::Table::load(o.defs, &g.name);
             let min = if cn.as_ref().is_some_and(|n| n.cyp2d6 == 1) { MIN_READS_ONE } else { MIN_READS };
+            let named = std::mem::replace(&mut c.diplotype, plain);
             c.untested = untested(g, &c, t.as_ref(), min);
+            c.diplotype = named;
             if !c.untested.is_empty() {
                 runlog::decision("pgx_call", &g.name, "not determined", "too few reads at positions of alleles that would change the phenotype", json!({"min_reads": min, "alleles": c.untested, "positions": c.low_coverage, "read_as": c.diplotype}));
                 c.read_as = Some(std::mem::replace(&mut c.diplotype, [UNKNOWN.to_string(), UNKNOWN.to_string()]));
@@ -818,7 +910,7 @@ mod tests {
     fn one_copy_with_two_alleles_is_two_copies() {
         let call = |reads: [u32; 2], open: bool| {
             let g = defs::Gene { name: "CYP2D6".into(), chrom: "chr22".into(), version: String::new(), variants: vec![], alleles: vec![defs::Named { name: "*1".into(), reference: true, defined: 0, allows: vec![] }] };
-            let mut c = call_gene(&g, &[], b"", 0, 1);
+            let mut c = call_gene(&g, &[], b"", 0, 1, Dup::default());
             c.variants = vec![VariantObs { position: 42_128_945, rsid: "rs3892097".into(), hgvs: String::new(), alleles: vec!["C".into(), "T".into()], reads: reads.to_vec(), other_reads: 0, genotype: [0, 1], quality: 5.0 }];
             c.unexplained = if open { vec!["rs3892097".into()] } else { vec![] };
             c
@@ -842,7 +934,7 @@ mod tests {
         let t = phenotype::Table::parse("*1\t*1\tNormal\t\n*1\t*2\tPoor\t\n*1\t*3\tPoor\t\n*1\t*4\tNormal\t\n");
         let obs = |a: u32, b: u32| {
             let v = |n| VariantObs { position: 0, rsid: String::new(), hgvs: String::new(), alleles: vec!["A".into(), "G".into()], reads: vec![n, 0], other_reads: 0, genotype: [0, 0], quality: 0.0 };
-            let mut c = call_gene(&g, &[], b"", 0, 2);
+            let mut c = call_gene(&g, &[], b"", 0, 2, Dup::default());
             c.diplotype = ["*1".into(), "*1".into()];
             c.variants = vec![v(a), v(b)];
             c
@@ -932,7 +1024,14 @@ mod tests {
                 }
             }
         }
-        let c = call_gene(&g, &reads, &w, 0, 2);
+        let c = call_gene(&g, &reads, &w, 0, 2, Dup::default());
         assert_eq!(c.diplotype, ["*1".to_string(), "*9".to_string()]);
+        assert!(c.shares.is_empty());
+        // three copies, *9 twice: twice as many reads of it
+        let more: Vec<Kept> = reads.iter().filter(|r| r.3.starts_with(b"r1_")).map(|r| { let mut r = r.clone(); r.3.push(b'b'); r }).collect();
+        let reads = [reads, more].concat();
+        let c = call_gene(&g, &reads, &w, 0, 2, Dup { whole: 3, ..Dup::default() });
+        assert_eq!(c.diplotype, ["*1".to_string(), "*9".to_string()]);
+        assert_eq!((c.shares[0].copies, c.shares[0].next), ([1, 2], None));
     }
 }

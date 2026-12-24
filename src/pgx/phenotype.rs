@@ -35,6 +35,25 @@ pub fn table(json: &str) -> Result<String, String> {
     Ok(o)
 }
 
+/// the spellings of an allele with copies or a tandem in the table (CYP2D6): `*36+*10` is
+/// `*36 + *10` there, three or more copies are `*1x≥3`, more than two *36 or *68 as two (neither
+/// has a function), without a row for them as one
+fn spelled(a: &str) -> Vec<String> {
+    let times = |x: &str| -> (String, u32) { x.rsplit_once('x').and_then(|(n, k)| Some((n.to_string(), k.parse().ok()?))).unwrap_or((x.to_string(), 1)) };
+    let many = |n: &str, k: u32| match k { 1 => vec![n.to_string()], 2 => vec![format!("{n}x2")], _ => vec![format!("{n}x{k}"), format!("{n}x≥3")] };
+    match a.split_once('+') {
+        None => {
+            let (n, k) = times(a);
+            many(&n, k)
+        }
+        Some((h, m)) => {
+            let ((h, k), (m, j)) = (times(h), times(m));
+            let hs = if k > 1 { vec![format!("{h}x2"), h] } else { vec![h] };
+            hs.iter().flat_map(|h| many(&m, j).into_iter().map(move |m| format!("{h} + {m}"))).collect()
+        }
+    }
+}
+
 pub struct Table(HashMap<(String, String), (String, String)>);
 
 impl Table {
@@ -51,8 +70,14 @@ impl Table {
     }
 
     fn get(&self, d: &[String; 2]) -> Option<&(String, String)> {
-        let (a, b) = if d[0] <= d[1] { (&d[0], &d[1]) } else { (&d[1], &d[0]) };
-        self.0.get(&(a.clone(), b.clone()))
+        let find = |x: &str, y: &str| {
+            let (a, b) = if x <= y { (x, y) } else { (y, x) };
+            self.0.get(&(a.to_string(), b.to_string()))
+        };
+        find(&d[0], &d[1]).or_else(|| {
+            let (x, y) = (spelled(&d[0]), spelled(&d[1]));
+            x.iter().flat_map(|a| y.iter().map(move |b| (a, b))).find_map(|(a, b)| find(a, b))
+        })
     }
 
     /// the phenotype of the call, and those of its equals when they differ
@@ -122,6 +147,18 @@ mod tests {
         assert!(t.of(&d("*4", "*10"), &[d("*10", "*4")]).or.is_empty());
         assert_eq!(t.of(&d("*1", "*1"), &[d("*4", "*10"), d("*9", "*9")]).or, ["Intermediate", "Indeterminate"]);
         assert_eq!(t.of(&d("*9", "*9"), &[]).phenotype, None);
+    }
+
+    #[test]
+    fn copies_and_tandems_are_found_in_the_table() {
+        let t = Table::parse("*1\t*2x2\tUltra\t3.0\n*1\t*2x≥3\tUltra\t≥4.0\n*1\t*36 + *10\tNormal\t1.25\n*1\t*36x2 + *10\tNormal\t1.25\n*1\t*68 + *4\tIntermediate\t1.0");
+        let f = |a: &str| t.of(&[a.to_string(), "*1".to_string()], &[]).activity_score;
+        assert_eq!(f("*2x2").as_deref(), Some("3.0"));
+        assert_eq!(f("*2x3").as_deref(), Some("≥4.0"));
+        assert_eq!(f("*36+*10").as_deref(), Some("1.25"));
+        assert_eq!(f("*36x3+*10").as_deref(), Some("1.25"));
+        assert_eq!(f("*68x2+*4").as_deref(), Some("1.0"));
+        assert_eq!(f("*36+*41"), None);
     }
 
     #[test]

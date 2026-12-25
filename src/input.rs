@@ -474,7 +474,12 @@ fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], mates:
     Ok(seen)
 }
 
-/// read one sequence from a FASTA with .fai index, upper case
+/// names and lengths of the sequences of a FASTA, from its .fai index
+pub fn fasta_contigs(path: &str) -> std::io::Result<std::collections::HashMap<String, usize>> {
+    let rd = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(path)?;
+    Ok(rd.index().as_ref().iter().map(|r| (String::from_utf8_lossy(r.name().as_ref()).into_owned(), r.length() as usize)).collect())
+}
+
 /// bases start..end (0-based, end exclusive) of one sequence of a FASTA with .fai index, upper case
 pub fn fasta_region(path: &str, name: &str, start: usize, end: usize) -> std::io::Result<Vec<u8>> {
     let mut rd = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(path)?;

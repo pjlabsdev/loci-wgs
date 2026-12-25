@@ -1172,9 +1172,18 @@ fn homes(mut away: Vec<(usize, usize, usize)>, loci: &[catalog::Locus], h: &inpu
             _ => at.push((i, rid, pos, pos)),
         }
     }
+    // the reference may lack contigs of the input, such as the alternative ones, when it is another
+    // build of GRCh38 than the reads were aligned to (1000G CRAMs with hs38d1: 7 of 599 samples
+    // have mates there); no place on them can be checked, nor its reads decoded
+    let known = if at.is_empty() { Default::default() } else { input::fasta_contigs(reference)? };
+    let mut absent = std::collections::BTreeSet::new();
     let mut good = vec![];
     for (i, rid, a, b) in at {
         let c = &h.contigs[rid];
+        if known.get(&c.name) != Some(&c.len) {
+            absent.insert(c.name.as_str());
+            continue;
+        }
         let (s, e) = (a.saturating_sub(HOME_AROUND), (b + 2 * HOME_AROUND).min(c.len));
         if s >= e {
             continue;
@@ -1184,6 +1193,9 @@ fn homes(mut away: Vec<(usize, usize, usize)>, loci: &[catalog::Locus], h: &inpu
         if loci[i].repeats().any(|r| r.seq.len() > 1 && unit_run(&w, &r.seq).max(unit_run(&back, &r.seq)) >= HOME_RUN) {
             good.push((rid, a, b + 1));
         }
+    }
+    if !absent.is_empty() {
+        runlog::decision("repeats_reads", "homes", "left out", "mates of reads at a locus lie on contigs the reference does not have", json!({"contigs": absent}));
     }
     good.sort_unstable();
     let mut out: Vec<(usize, usize, usize)> = vec![];
@@ -1745,6 +1757,22 @@ mod tests {
         assert_eq!(v.span_max, 24);
         let c = v.ci.unwrap();
         assert!(c[0][1] <= 24 && c[1][1] > 24, "{c:?}");
+    }
+
+    #[test]
+    fn mates_on_contigs_missing_in_the_reference_are_left_out() {
+        // 1000G NA18501 with hs38d1: a mate on chr17_GL383565v1_alt ended the run with LO-E017
+        let dir = std::env::temp_dir().join(format!("loci-homes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fa = dir.join("r.fa");
+        let seq = format!("{}{}{}", "ACGTTGCA".repeat(100), "CAG".repeat(40), "ACGTTGCA".repeat(100));
+        std::fs::write(&fa, format!(">chr1\n{seq}\n")).unwrap();
+        std::fs::write(dir.join("r.fa.fai"), format!("chr1\t{0}\t6\t{0}\t{1}\n", seq.len(), seq.len() + 1)).unwrap();
+        let loci: Vec<_> = catalog::parse(catalog::BUILTIN).unwrap().into_iter().filter(|l| l.id == "DMPK").collect();
+        let h = input::Header { contigs: vec![input::Contig { name: "chr1".into(), len: seq.len() }, input::Contig { name: "chr17_GL383565v1_alt".into(), len: 1000 }] };
+        let got = homes(vec![(0, 0, 800), (0, 1, 500)], &loci, &h, fa.to_str().unwrap()).unwrap();
+        assert_eq!(got, vec![(0, 800, 801)]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

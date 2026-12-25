@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Repeats, Abbruch behoben: Lagen Partner-Reads auf einem Contig, den die angegebene Referenz nicht hat (etwa `_alt` bei hs38d1), endete der Lauf mit LO-E017 (7 von 599 Proben der 1000 Genomes). Solche Contigs werden jetzt übersprungen und im Protokoll genannt. Die Ergebnisse sind mit beiden Referenzen byte-gleich (67 Proben geprüft).
 - Prüfung an HG002 (30x) gegen die Assembly HG002 v1.2: alle Repeat-Längen, die Reads ganz zeigen, alle rund 1.200 Genotypen der Pharmakogene samt Phase von CYP2D6, CYP2B6 und CYP4F2, mtDNA und Y-Haplogruppe stimmen. Falsch war nur das Intervall des langen RFC1-Allels (115 Kopien, gemeldet 47-90) und die Einordnung von ATXN2 22/30.
 - Repeats, Obergrenze: Reicht das Intervall in Längen, die kein Read überspannt, hat es jetzt kein oberes Ende (Feld `open_end`, im Bericht „≥“). Vorher konnte eine lange Expansion „unter dem Bereich der Krankheit“ heißen (ATXN10, CNBP, FMR1, AFF2 u. a., 599 Proben der 1000 Genomes: rund 185 solche Angaben stehen jetzt als „nicht ausgeschlossen“). Abschalten: `LOCI_STR_OPEN_END=0`.
 - Repeats, TBP und ATXN2: Das Intervall ist nicht mehr weiter als das des ganzen Repeats. TBP blieb damit bei 101 statt 322 von 599 Proben offen, in den Familien passt gleich viel (199 von 200). Genotypen aller Repeats unverändert. Abschalten: `LOCI_STR_SPLIT_UPPER=0`.

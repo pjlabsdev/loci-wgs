@@ -31,7 +31,7 @@ In development, no release yet.
 | CYP2D6, current version: alleles and copy number fit the parents | 196 of 200 (check set 98 of 100) | not run on the check set |
 | Seconds per sample: mtDNA, Y, repeats, pharmacogenes | 2.6, 9.5, 0.46, 2.3 | 28.9, 29.2, 1.50, 81.7 |
 
-The other 19 pharmacogenes fit the parents in 99.5 % of 3,797 gene calls (3 of 3,800 not determined for lack of reads).
+The other 21 genes (19 pharmacogenes, factor V Leiden and prothrombin 20210A) fit the parents in 99.6 % of 4,197 gene calls (3 of 4,200 not determined for lack of reads). Repeats of the current version fit exactly in 96.2 % of 7,599 child genotypes, with the 95 % interval in 99.2 %.
 
 RFC1 also names the unit of its reads, since only some (AAGGG and others) are linked to disease: 21 of 22 such units in a child are found in a parent.
 

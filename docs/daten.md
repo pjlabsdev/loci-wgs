@@ -6,7 +6,7 @@ loci-wgs ships no trees or marker lists: they have their own terms and are downl
 loci-wgs setup DATA_DIR
 ```
 
-It fetches 44 files (24 MB) from the GitHub repositories named below, each at a fixed commit and checked by its SHA-256 (`src/data_files.tsv`), so that every computer works with the same data. `DATA_DIR/loci-data.tsv` lists what was stored. The rest of this page says where each file comes from and how to get it by hand.
+It fetches 46 files (24 MB) from the GitHub repositories named below, each at a fixed commit and checked by its SHA-256 (`src/data_files.tsv`), so that every computer works with the same data. `DATA_DIR/loci-data.tsv` lists what was stored. The rest of this page says where each file comes from and how to get it by hand.
 
 ## mtDNA: PhyloTree 17.2 (rCRS)
 
@@ -40,7 +40,7 @@ One file per gene (`GENE_translation.json`) from the PharmCAT repository, built 
 
 ```
 mkdir pgx-defs && cd pgx-defs
-for g in ABCG2 CACNA1S CFTR CYP2B6 CYP2C19 CYP2C9 CYP3A4 CYP3A5 CYP4F2 DPYD G6PD IFNL3 NAT2 NUDT15 RYR1 SLCO1B1 TPMT UGT1A1 VKORC1; do
+for g in ABCG2 CACNA1S CFTR CYP2B6 CYP2C19 CYP2C9 CYP3A4 CYP3A5 CYP4F2 DPYD F2 F5 G6PD IFNL3 NAT2 NUDT15 RYR1 SLCO1B1 TPMT UGT1A1 VKORC1; do
   curl -LO https://raw.githubusercontent.com/PharmGKB/PharmCAT/development/src/main/resources/org/pharmgkb/pharmcat/definition/alleles/${g}_translation.json
 done
 ```

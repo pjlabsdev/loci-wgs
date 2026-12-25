@@ -35,7 +35,8 @@ const REPEAT_RELIABLE: f64 = 0.95;
 /// mtDNA variants that raise the risk of hearing loss under aminoglycosides (CPIC, MT-RNR1)
 const RNR1: [(usize, &str, &str); 3] = [(1095, "1095C", "m.1095T>C"), (1494, "1494T", "m.1494C>T"), (1555, "1555G", "m.1555A>G")];
 
-/// (gene, German, English): drugs with a CPIC guideline or level A/B evidence for the gene
+/// (gene, German, English): drugs with a CPIC or DPWG guideline, a drug label that names the gene, or
+/// level A/B evidence
 const DRUGS: &[(&str, &str, &str)] = &[
     ("ABCG2", "Rosuvastatin", "rosuvastatin"),
     ("CACNA1S", "Inhalationsnarkotika, Succinylcholin", "volatile anaesthetics, succinylcholine"),
@@ -48,6 +49,8 @@ const DRUGS: &[(&str, &str, &str)] = &[
     ("CYP3A5", "Tacrolimus", "tacrolimus"),
     ("CYP4F2", "Warfarin", "warfarin"),
     ("DPYD", "Fluorouracil, Capecitabin", "fluorouracil, capecitabine"),
+    ("F2", "Östrogenhaltige Verhütungsmittel, Tamoxifen", "oestrogen-containing contraceptives, tamoxifen"),
+    ("F5", "Östrogenhaltige Verhütungsmittel, Tamoxifen", "oestrogen-containing contraceptives, tamoxifen"),
     ("G6PD", "Rasburicase, Primaquin", "rasburicase, primaquine"),
     ("IFNL3", "Peginterferon alfa", "peginterferon alfa"),
     ("NAT2", "Isoniazid, Hydralazin", "isoniazid, hydralazine"),
@@ -58,6 +61,9 @@ const DRUGS: &[(&str, &str, &str)] = &[
     ("UGT1A1", "Atazanavir, Irinotecan", "atazanavir, irinotecan"),
     ("VKORC1", "Warfarin", "warfarin"),
 ];
+
+/// genes with one variant that raises the risk of thrombosis: its name
+const CLOT: [(&str, &str); 2] = [("F2", "20210G>A (rs1799963, prothrombin)"), ("F5", "Leiden (rs6025)")];
 
 /// phenotypes of the PharmCAT tables: English as in the table, German
 const PHENOTYPES: &[(&str, &str)] = &[
@@ -133,6 +139,9 @@ const MSG: &[(&str, &str, &str)] = &[
     ("rep-recessive", "Rezessiv: ein einzelnes verlängertes Allel bedeutet Anlageträger.", "Recessive: a single expanded allele means carrier."),
     ("pgx-diplotype", "{ $gene } { $diplotype }: { $phenotype }", "{ $gene } { $diplotype }: { $phenotype }"),
     ("pgx-diplotype-only", "{ $gene } { $diplotype }", "{ $gene } { $diplotype }"),
+    ("clot-none", "{ $gene } { $variant }: nicht gefunden", "{ $gene } { $variant }: not found"),
+    ("clot-one", "{ $gene } { $variant }: auf einer Kopie gefunden, erhöhtes Risiko für Thrombosen", "{ $gene } { $variant }: found on one copy, raised risk of thrombosis"),
+    ("clot-two", "{ $gene } { $variant }: auf beiden Kopien gefunden, deutlich erhöhtes Risiko für Thrombosen", "{ $gene } { $variant }: found on both copies, strongly raised risk of thrombosis"),
     ("pgx-cn", "CYP2D6: { $copies } Kopien des Gens, Diplotyp nicht sicher benannt (gelesen { $diplotype })", "CYP2D6: { $copies } copies of the gene, diplotype not named with certainty (read as { $diplotype })"),
     ("pgx-open", "{ $gene }: nicht bestimmt, zu wenige Reads", "{ $gene }: not determined, too few reads"),
     ("pgx-empty", "keine der { $all } Stellen hat { $min } oder mehr Reads", "none of the { $all } positions has { $min } or more reads"),
@@ -573,7 +582,12 @@ fn pgx(o: &mut Parts, p: &Value, file: &str, sex: Option<&str>) {
             sure = false;
             why.push(k("pgx-lod"));
         }
-        let text = if many {
+        let clot = CLOT.iter().find(|x| x.0 == gene);
+        let text = if let Some((_, variant)) = clot {
+            // the two genes with one variant each: named by it, not by "rs6025 reference (C)"
+            let n = a.iter().filter(|x| !s(x).contains("reference")).count();
+            tx(["clot-none", "clot-one", "clot-two"][n.min(2)], json!({"gene": gene, "variant": variant}))
+        } else if many {
             tx("pgx-cn", json!({"copies": cn, "diplotype": d}))
         } else if let Some(ph) = pheno {
             tx("pgx-diplotype", json!({"gene": gene, "diplotype": d, "phenotype": pheno_key(ph)}))
@@ -820,6 +834,16 @@ mod tests {
         assert!(repeat_check("HTT").unwrap() > 0.95 && repeat_check("nothing").is_none());
         assert_eq!(ymd(0), "1970-01-01");
         assert_eq!(ymd(20_811), "2026-12-24");
+    }
+
+    #[test]
+    fn factor_v_leiden_and_prothrombin_are_named_by_copies() {
+        let (r, v) = ("rs6025 reference (C)", "rs6025 Factor V Leiden (T)");
+        for (d, key) in [([r, r], "clot-none"), ([r, v], "clot-one"), ([v, v], "clot-two")] {
+            let mut o = Parts::default();
+            pgx(&mut o, &json!({"genes": [{"gene": "F5", "diplotype": d, "variants": [{"position": 1, "reads": [30, 0]}], "lod": 5.0, "equal": [], "unexplained": [], "low_coverage": []}]}), "S.pgx.json", None);
+            assert_eq!((&o.findings[0]["text"]["key"], &o.findings[0]["certainty"]["level"]), (&json!(key), &json!("certain")));
+        }
     }
 
     #[test]

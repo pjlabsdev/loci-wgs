@@ -172,7 +172,9 @@ mod tests {
     #[test]
     fn the_list_is_whole_and_pinned() {
         let f = files();
-        assert_eq!(f.len(), 44);
+        assert_eq!(f.len(), 46);
+        // Factor V Leiden and prothrombin 20210A were missing up to December 2026
+        assert!(["pgx/F2.json", "pgx/F5.json"].iter().all(|p| f.iter().any(|x| x.path == *p)));
         for x in &f {
             assert!(x.bytes > 0 && x.sha256.len() == 64, "{}", x.path);
             // a commit, not a branch: the content behind the address never changes
@@ -186,12 +188,12 @@ mod tests {
         let d = std::env::temp_dir().join(format!("loci-setup-{}", std::process::id()));
         std::fs::create_dir_all(d.join("mt")).unwrap();
         let dir = d.to_str().unwrap();
-        assert_eq!(missing(dir, true).len(), 44);
+        assert_eq!(missing(dir, true).len(), 46);
         // the right size alone is not enough
         let f = files().into_iter().find(|f| f.path == "mt/rules.csv").unwrap();
         std::fs::write(d.join(f.path), vec![b'x'; f.bytes as usize]).unwrap();
-        assert_eq!(missing(dir, false).len(), 43);
-        assert_eq!(missing(dir, true).len(), 44);
+        assert_eq!(missing(dir, false).len(), 45);
+        assert_eq!(missing(dir, true).len(), 46);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

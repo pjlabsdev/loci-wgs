@@ -651,10 +651,18 @@ fn stable(p: &align::Parse, o: usize, parse: impl Fn(usize) -> Option<align::Par
         let passed: Vec<usize> = if back { (open + 1..p.copies.len()).rev().collect() } else { (0..open).collect() };
         if let Some(&k) = passed.iter().find(|&&k| q.copies[k] != p.copies[k] || q.open == Some(k)) {
             open = k;
-            bound = p.copies[k];
+            bound = if passed_bound() { p.copies[k].saturating_sub(1) } else { p.copies[k] };
         }
     }
     (open, bound)
+}
+
+/// a read that ends one or two units past a repeat, taken back to it by the trimming check, shows
+/// all of its copies: the allele is at least as long. A bound counts as a shorter part of the
+/// allele, so without this the allele read one unit too long (1000G HG03114/HG03116 CNBP: mother
+/// 19/26, daughter 16/27 from two reads that showed 26). LOCI_STR_PASSED=0: as before
+fn passed_bound() -> bool {
+    std::env::var("LOCI_STR_PASSED").map(|v| v != "0").unwrap_or(true)
 }
 
 /// LOCI_STR_SHORT=0 keeps the passed copies of a flanking read too short for the trimming check,
@@ -678,6 +686,18 @@ fn ci_both() -> bool {
 /// LOCI_STR_SPAN_LIMIT=0: lengths are searched up to 3 past the longest read evidence, as before
 fn span_limit() -> bool {
     std::env::var("LOCI_STR_SPAN_LIMIT").map(|v| v != "0").unwrap_or(true)
+}
+
+/// second allele with a single spanning read: taken when it explains the reads this much better
+/// (log10) than any genotype of the allowed lengths. GC-rich and long alleles lose spanning reads,
+/// so their number falls below the expected one and the length is not allowed (1000G HG02003
+/// C9ORF72: 13 reads of 2 GGGGCC, one of 7 and flanking reads of 5 and 6; the call was 2/2).
+/// Not for homopolymers, where one read of another length is slippage.
+/// LOCI_STR_LONE=0: never, as before
+const LONE_READ: f64 = 1.0;
+
+fn lone_read() -> Option<f64> {
+    std::env::var("LOCI_STR_LONE").map(|v| v != "0").unwrap_or(true).then_some(LONE_READ)
 }
 
 /// LOCI_STR_FEW_SPAN=0: a homozygous call keeps the 0.83 threshold however few reads span it
@@ -1011,6 +1031,37 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
     if hom && lost_allele() && thr < open && n_hom <= LOST_ALLELE_READS && n_hom as f64 >= LOST_ALLELE_SHARE * dens * pos[g[0] as usize].spanning {
         for (c, w) in ci.iter_mut().zip(interval(open)) {
             *c = [c[0].min(w[0]), c[1].max(w[1])];
+        }
+    }
+    // a length seen in one read only, left out above. The interval of that allele keeps what it
+    // was without it: one read alone does not make a length certain
+    let mut call_ci = call_ci;
+    if let (Some(lead), true) = (lone_read(), ploidy == 2 && u > 1 && g.len() == 2) {
+        let mut top = (best.0 + lead, 0, 0);
+        for (&b, _) in sp.iter().filter(|(b, n)| **n == 1 && !allowed.contains(b)) {
+            for &a in &allowed {
+                let l = ll(&[a.min(b), a.max(b)]);
+                if l > top.0 {
+                    top = (l, a, b);
+                }
+            }
+        }
+        let (l, a, b) = top;
+        if l > best.0 + lead {
+            // the old allele that stays, and with it the interval the new one takes over
+            let k = if g[0].abs_diff(a) <= g[1].abs_diff(a) { 0 } else { 1 };
+            let of_a: Vec<u32> = ci_over.iter().copied().filter(|&x| ll(&[x.min(b), x.max(b)]) >= l - 0.83).collect();
+            let of_b: Vec<u32> = ci_over.iter().copied().filter(|&x| ll(&[a.min(x), a.max(x)]) >= l - 0.83).collect();
+            let hull = |v: &[u32], at: u32| [v.first().copied().unwrap_or(at).min(at), v.last().copied().unwrap_or(at).max(at)];
+            let (ia, ib) = (hull(&of_a, a), hull(&of_b, b));
+            let both = |c: &[[u32; 2]]| {
+                let w = [ib[0].min(c[1 - k][0]), ib[1].max(c[1 - k][1])];
+                if a <= b { vec![ia, w] } else { vec![w, ia] }
+            };
+            (ci, call_ci) = (both(&ci), both(&call_ci));
+            g = vec![a.min(b), a.max(b)];
+            second = best.0;
+            best.0 = l;
         }
     }
     let evidence = if g.iter().all(|a| sp.get(a).is_some_and(|&n| n > 0)) {
@@ -1646,10 +1697,10 @@ mod tests {
     fn read_ending_in_an_interruption_is_open() {
         // 1000G NA19780 CNBP: CAGG x7, CAGA, CAGG, CAGA, CAGG, CAGCC, CAGG x6, CAGA x8, CA x21.
         // A read ending in the interruption parses as CAGG done and the next repeats empty; the
-        // trimmed read shows that the CAGG count is open (before: exact 9, 14, 7)
+        // trimmed read shows that the CAGG count is open (before: exact 9, 14, 7), at least 9 and 14
         let seg = |s: &str| catalog::Segment { seq: s.as_bytes().to_vec(), repeat: true, at_least_one: false, id: String::new(), ref_start: 0, ref_end: 0, rare: false };
         let segs = vec![seg("CAGG"), seg("CAGA"), seg("CA")];
-        let want = [(format!("{}CAGACAGGCAGA", "CAGG".repeat(7)), (0, 9)), (format!("{}CAGACAGGCAGACAGGCAGCCCAGGCAGGCAGA", "CAGG".repeat(7)), (0, 14)), (format!("{}CAGACAGA", "CAGG".repeat(7)), (1, 2)), (format!("{}{}", "CAGG".repeat(12), "CAGA".repeat(6)), (1, 6))];
+        let want = [(format!("{}CAGACAGGCAGA", "CAGG".repeat(7)), (0, 8)), (format!("{}CAGACAGGCAGACAGGCAGCCCAGGCAGGCAGA", "CAGG".repeat(7)), (0, 13)), (format!("{}CAGACAGA", "CAGG".repeat(7)), (1, 1)), (format!("{}{}", "CAGG".repeat(12), "CAGA".repeat(6)), (1, 5))];
         for (tail, w) in want {
             let p = align::from_left(&segs, tail.as_bytes()).unwrap();
             assert_eq!(p.open, Some(2), "{tail}");
@@ -1773,6 +1824,33 @@ mod tests {
         let got = homes(vec![(0, 0, 800), (0, 1, 500)], &loci, &h, fa.to_str().unwrap()).unwrap();
         assert_eq!(got, vec![(0, 800, 801)]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn allele_of_one_spanning_read_is_called_but_not_certain() {
+        // 1000G HG02003 C9ORF72: 2/2 with one read of 7 left aside; ExpansionHunter 2/7
+        let mut exact = vec![2; 13];
+        exact.push(7);
+        let v = genotype_pos("C9ORF72", b"GGCCCC", 3, &exact, &[5, 6, 6], &[], 0, 2, 150, 0, 0.12);
+        assert_eq!(v.genotype, [2, 7]);
+        let ci = v.ci.unwrap();
+        assert!(ci[0] == [2, 2] && ci[1][1] > 7, "{ci:?}");
+        // slippage in a homopolymer is no allele
+        let v = genotype_pos("FXN_A", b"A", 25, &exact, &[5, 6, 6], &[], 0, 2, 150, 0, 0.12);
+        assert_eq!(v.genotype, [2, 2]);
+    }
+
+    #[test]
+    fn a_read_past_a_repeat_shows_all_its_copies() {
+        // CNBP, 26 CAGG and 6 bases of the next repeat: at least 26 copies, so the bound is 25
+        let l = catalog::parse(catalog::BUILTIN).unwrap().into_iter().find(|l| l.id == "CNBP").unwrap();
+        for (n, tail) in [(26, "CAGACA"), (26, "CAGA")] {
+            let read = format!("{}{tail}", "CAGG".repeat(n)).into_bytes();
+            let p = align::from_left(&l.segments, &read).unwrap();
+            let o = p.open.unwrap();
+            let (o, b) = stable(&p, o, |t| align::from_left(&l.segments, &read[..read.len() - t]), 4, read.len(), false);
+            assert!(o == 0 && b == 25, "{tail}: {o} {b}");
+        }
     }
 
     #[test]

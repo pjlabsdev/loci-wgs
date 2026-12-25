@@ -213,6 +213,7 @@ pub const KNOBS: &[(&str, &str)] = &[
     ("LOCI_STR_MATES", "1 (0: only reads placed at the locus; 1: also reads placed at another locus, or unmapped, whose mate lies at the locus)"),
     ("LOCI_STR_MATES_FAR", "1 (0: such reads only from the places of the catalog; 1: also from every place that holds a mate and, in the reference, the unit of the repeat)"),
     ("LOCI_STR_LONE", "1 (0: a second allele of a single spanning read is not called however well it fits; 1: when it explains the reads 10 times better, not for homopolymers)"),
+    ("LOCI_STR_SHORT_FLANKS", "1 (0: a read counts for a repeat only with 20 bases of a flank, or as one inside it; 1: 8 bases at an end of the read are enough)"),
     ("LOCI_STR_PASSED", "1 (0: a flanking read that ends just past a repeat counts as one that ends inside it, one unit too long; 1: the allele has at least the copies shown)"),
     ("LOCI_STR_IRR_PAIRED", "1 (0: every read made only of the unit counts; 1: only those in a proper pair, single-end reads all)"),
     ("LOCI_STR_SEX_OPEN", "1 (0: a sex also without reads of chrX or of the autosomes; 1: unknown then)"),

@@ -24,14 +24,13 @@ In development, no release yet.
 |---|---|---|
 | mtDNA: mother and child alike | 100 of 100 | Haplogrep 3: 100 of 100 |
 | Y: father and son alike | 49 of 49 | Yleaf: 47 of 49 |
-| Repeats: exact length fits the parents | 95.7 % | ExpansionHunter: 96.8 % |
-| Repeats: 95 % interval fits the parents | 99.0 % | ExpansionHunter: 98.7 % |
-| CYP2D6, version of 9 December: fits / contradicts / ambiguous | 48 / 9 / 43 | Aldy: 72 / 24 / 4 |
-| CYP2D6, current version: alleles fit the parents | 199 of 200 (check set 99 of 100) | not run on the check set |
-| CYP2D6, current version: alleles and copy number fit the parents | 196 of 200 (check set 98 of 100) | not run on the check set |
-| Seconds per sample: mtDNA, Y, repeats, pharmacogenes | 2.6, 9.5, 0.46, 2.3 | 28.9, 29.2, 1.50, 81.7 |
+| Repeats: exact length fits the parents | 96.2 % | ExpansionHunter: 96.9 % |
+| Repeats: 95 % interval fits the parents | 99.2 % | ExpansionHunter: 98.8 % |
+| CYP2D6: alleles and copy number fit the parents (check set) | 98 of 100 | Aldy: 76 of 100 |
+| CYP2D6: alleles alone fit the parents (check set) | 99 of 100 | Aldy: 81 of 100 |
+| Seconds per sample: mtDNA, Y, repeats, pharmacogenes | 2.6, 9.5, 0.61, 1.8 | 28.9, 29.2, 1.77, 89.0 |
 
-The other 21 genes (19 pharmacogenes, factor V Leiden and prothrombin 20210A) fit the parents in 99.6 % of 4,197 gene calls (3 of 4,200 not determined for lack of reads). Repeats of the current version fit exactly in 96.2 % of 7,599 child genotypes, with the 95 % interval in 99.2 %.
+The other 21 genes (19 pharmacogenes, factor V Leiden and prothrombin 20210A) fit the parents in 99.6 % of 4,197 gene calls (3 of 4,200 not determined for lack of reads). The table was measured on 25 December (mtDNA and Y on 5 December); since then the exact repeat length fits in 96.5 % of 7,599 child genotypes, with the 95 % interval in 99.2 %.
 
 RFC1 also names the unit of its reads, since only some (AAGGG and others) are linked to disease: 21 of 22 such units in a child are found in a parent.
 

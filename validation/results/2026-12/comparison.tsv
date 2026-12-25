@@ -4,11 +4,12 @@ mt	seconds	2.6	28.9	s wall per sample, median	Haplogrep 3.3.2 with mutserve 2	10
 y	father_son	49	47	of 49 pairs	Yleaf	174 men	84d1b91
 y	poznik	111	111	of 114 men	Yleaf	174 men	84d1b91
 y	seconds	9.5	29.2	s wall per sample, median	Yleaf	10 samples x 3	84d1b91
-repeats	exact	95.7	96.8	% of genotypes consistent in 200 trios	ExpansionHunter 5.0.0	599 samples	365f1c4
-repeats	interval	99.0	98.7	% of genotypes consistent in 200 trios	ExpansionHunter 5.0.0	599 samples	365f1c4
-repeats	seconds	0.46	1.50	s wall per sample, median	ExpansionHunter 5.0.0	10 samples x 3	6589d57
-repeats	memory	32	71	MB peak	ExpansionHunter 5.0.0	10 samples x 3	6589d57
-pgx	cyp2d6_consistent	48	72	of 100 trios, one diplotype named	Aldy	300 samples	365f1c4
-pgx	cyp2d6_inconsistent	9	24	of 100 trios	Aldy	300 samples	365f1c4
-pgx	cyp2d6_ambiguous	43	4	of 100 trios	Aldy	300 samples	365f1c4
-pgx	seconds	2.3	81.7	s wall per sample, median	Aldy	10 samples x 3	365f1c4
+repeats	exact	96.2	96.9	% of genotypes consistent in 200 trios	ExpansionHunter 5.0.0	599 samples	b5063dc
+repeats	within_1	97.3	97.7	% of genotypes consistent in 200 trios	ExpansionHunter 5.0.0	599 samples	b5063dc
+repeats	interval	99.2	98.8	% of genotypes consistent in 200 trios	ExpansionHunter 5.0.0	599 samples	b5063dc
+repeats	seconds	0.61	1.77	s wall per sample, median	ExpansionHunter 5.0.0	10 samples x 3	b5063dc
+repeats	memory	33	76	MB peak	ExpansionHunter 5.0.0	10 samples x 3	b5063dc
+pgx	cyp2d6_copies	98	76	of 100 trios of the check set, alleles and copy number	Aldy 4.8.3	300 samples	b5063dc
+pgx	cyp2d6_alleles	99	81	of 100 trios of the check set, alleles without copy number	Aldy 4.8.3	300 samples	b5063dc
+pgx	seconds	1.8	89.0	s wall per sample, median	Aldy 4.8.3	10 samples x 3	b5063dc
+pgx	memory	214	5893	MB peak	Aldy 4.8.3	10 samples x 3	b5063dc

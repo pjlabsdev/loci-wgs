@@ -191,6 +191,29 @@ fn partial_all_units() -> bool {
     std::env::var("LOCI_STR_PARTIAL").map(|v| v != "0").unwrap_or(true)
 }
 
+/// a read that fits the repeat from end to end: how many bases at its start and at its end fit the
+/// flank better than the repeat, by at least 2 edits
+fn ends_in_flanks(unit: &[u8], seq: &[u8], la: &[u8], ra: &[u8]) -> (Option<usize>, Option<usize>) {
+    let whole = align::in_repeat(unit, seq) as usize;
+    let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+    let best = |cost: &dyn Fn(usize) -> usize| {
+        let k = (PARTIAL..=la.len().min(ra.len()).min(seq.len())).rev().min_by_key(|&k| cost(k))?;
+        (cost(k) + 2 <= whole).then_some(k)
+    };
+    (
+        best(&|k| differ(&seq[..k], &la[la.len() - k..]) + align::in_repeat(unit, &seq[k..]) as usize),
+        best(&|k| differ(&seq[seq.len() - k..], &ra[..k]) + align::in_repeat(unit, &seq[..seq.len() - k]) as usize),
+    )
+}
+
+/// a read of 150 bases over 38 to 44 CGG holds less than FLANK bases of either flank, and the
+/// FMR1 flanks fit the repeat with 8 to 12 edits: such reads counted as reads inside the repeat
+/// and made the allele too long (1000G NA06984 FMR1 58; a read shows both ends and 43 copies, as in the child).
+/// Now PARTIAL bases of a flank at an end of the read are enough. LOCI_STR_SHORT_FLANKS=0: as before
+fn short_flanks() -> bool {
+    std::env::var("LOCI_STR_SHORT_FLANKS").map(|v| v != "0").unwrap_or(true)
+}
+
 struct Evidence {
     exact: Vec<Vec<u32>>,
     bounds: Vec<Vec<u32>>,
@@ -304,10 +327,16 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], 
     let mut flanks: Vec<(Vec<u8>, u32, bool)> = vec![];
     let la = &refwin[l.start - FLANK - wstart..l.start - wstart];
     let ra = &refwin[l.end - wstart..l.end + FLANK - wstart];
+    // twice as much of each flank for reads that fit the repeat although they hold a whole flank
+    // with more than FLANK_MISMATCHES (1000G HG03469 FMR1, 2 reads of 41 copies)
+    let wide_l = &refwin[(l.start - wstart).saturating_sub(2 * FLANK)..l.start - wstart];
+    let wide_r = &refwin[l.end - wstart..(l.end + 2 * FLANK - wstart).min(refwin.len())];
     let units: Vec<&Vec<u8>> = l.repeats().map(|s| &s.seq).collect();
     // the trimming check of flanking reads cuts whole units of the longest unit
     let umax = units.iter().map(|u| u.len()).max().unwrap_or(1);
     let all_units: Vec<&[u8]> = units.iter().map(|u| u.as_slice()).collect();
+    // the repeat a whole read lies in, if any
+    let irr_of = |seq: &[u8]| units.iter().position(|u| (align::in_repeat(u, seq) as usize) <= seq.len() / 12);
     for (ri, seq) in reads.iter().enumerate() {
         ev.read_len = ev.read_len.max(seq.len());
         let mut lp = find(seq, la, FLANK_MISMATCHES).map(|p| p + FLANK);
@@ -335,6 +364,22 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], 
                 Some(k) => (Some(k), Some(b), 0, 0),
                 None => (None, Some(b), PARTIAL, 0),
             },
+            // neither flank in full: both ends of the read may still lie in the flanks
+            (None, None) if short_flanks() && !lone.get(ri).copied().unwrap_or(false) => {
+                let (a, b) = match irr_of(seq) {
+                    Some(k) => ends_in_flanks(units[k], seq, wide_l, wide_r),
+                    None => (partial_start(seq, la, &all_units), partial_end(seq, ra, &all_units)),
+                };
+                match (a, b) {
+                    (Some(a), Some(b)) if a + b < seq.len() => (Some(a), Some(seq.len() - b), 0, 0),
+                    // one flank only, and a single repeat: the rest of the read has to be repeat,
+                    // a read from elsewhere may hold 8 fitting bases by chance (1000G HG01251
+                    // FMR1 35 became 46)
+                    (Some(a), None) if nrep > 1 || irr_of(seq).is_some() => (Some(a), None, 0, PARTIAL),
+                    (None, Some(b)) if nrep > 1 || irr_of(seq).is_some() => (None, Some(seq.len() - b), PARTIAL, 0),
+                    _ => (None, None, 0, 0),
+                }
+            }
             x => (x.0, x.1, 0, 0),
         };
         let span = |mid: &[u8], ev: &mut Evidence| {
@@ -396,11 +441,8 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], 
             }
             (None, None) if lone.get(ri).copied().unwrap_or(false) => {}
             (None, None) => {
-                for (k, u) in units.iter().enumerate() {
-                    if (align::in_repeat(u, seq) as usize) <= seq.len() / 12 {
-                        ev.irr[k] += 1;
-                        break;
-                    }
+                if let Some(k) = irr_of(seq) {
+                    ev.irr[k] += 1;
                 }
             }
             _ => {}
@@ -1629,6 +1671,26 @@ mod tests {
         assert_eq!(unit_run(&revcomp(r), b"CTG"), 33);
         assert_eq!(unit_run(b"AAAAGAAGGGAAAGGT", b"AARRG"), 15);
         assert!(unit_run(b"GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG", b"CAG") < HOME_RUN);
+    }
+
+    #[test]
+    fn a_read_with_short_ends_of_both_flanks_spans_the_repeat() {
+        // FMR1: the flanks look like the repeat, so this read of 150 bases (1000G NA06984) counted
+        // as one inside a repeat longer than a read
+        let l = catalog::parse(r#"[{"LocusId":"T","LocusStructure":"(CGG)*","ReferenceRegion":"1:1000-1030"}]"#).unwrap().pop().unwrap();
+        let mut refwin = b"GCCGGCGGCTCGACTTCGCACTGCGACTGCTTGCAGCTGGCGTAGCCAGTACGATGCCACGGCGCTGCCAGGGGGCGTGCGGCAGCG".to_vec();
+        let left = refwin.len();
+        refwin.extend(b"CGG".repeat(10));
+        refwin.extend(b"CTGGGCCTCGAGCGCCCGCAGCCCACCTCTCGGGGGCGGGCTCCC");
+        let read = |start: &[u8], n: usize, end: &[u8]| [start, &b"CGG".repeat(n)[..], end].concat();
+        let ev = collect(&l, &refwin, 1000 - left, &[read(b"GCGTGCGGCAGCG", 43, b"CTGGGCCT")], &[]);
+        assert_eq!((ev.exact[0].clone(), ev.irr[0]), (vec![43], 0));
+        // a whole flank with three errors (HG03469)
+        let ev = collect(&l, &refwin, 1000 - left, &[read(b"CCGGCCGGGGGCGTGCGGCCGCG", 42, b"C")], &[]);
+        assert_eq!((ev.exact[0].len(), ev.bounds[0].len(), ev.irr[0]), (0, 1, 0));
+        assert!((39..=42).contains(&ev.bounds[0][0]), "{:?}", ev.bounds);
+        // only repeat stays a read inside it
+        assert_eq!(collect(&l, &refwin, 1000 - left, &[read(b"", 50, b"")], &[]).irr, vec![1]);
     }
 
     #[test]

@@ -311,7 +311,12 @@ fn copies(g: &Value) -> String {
 }
 
 fn interval(v: &Value) -> String {
-    list(&v["ci"]).iter().enumerate().map(|(i, c)| if v["open_end"][i] == true { format!("≥{}", c[0]) } else if c[0] == c[1] { c[0].to_string() } else { format!("{}–{}", c[0], c[1]) }).collect::<Vec<_>>().join(" / ")
+    list(&v["ci"]).iter().enumerate().map(|(i, c)| if v["open_end"][i] == true { format!("≥{}", c[0]) } else if c[0] == c[1] { c[0].to_string() } else { format!("{}–{}", c[0], c[1]) }).collect::<Vec<_>>().join(" / ") + &more(v)
+}
+
+/// lengths beside the genotype: " + 19 (4 Reads)", the same in both languages
+fn more(v: &Value) -> String {
+    v["more"].as_object().map(|m| m.iter().map(|(c, n)| format!(" + {c} ({n} Reads)")).collect()).unwrap_or_default()
 }
 
 /// the class of a repeat: that of its allele furthest up; None without a complete interval
@@ -322,7 +327,11 @@ fn class_of(r: &Range, v: &Value) -> Option<(Class, usize)> {
         return None;
     }
     let c: Vec<Class> = ci.iter().map(|c| r.class(*c)).collect();
-    let top = c.iter().copied().fold(Class::Normal, |a, b| if b > a { b } else { a });
+    let mut top = c.iter().copied().fold(Class::Normal, |a, b| if b > a { b } else { a });
+    // a further length of several reads in the disease range leaves it open
+    if top < Class::Open && v["more"].as_object().is_some_and(|m| m.keys().filter_map(|k| k.parse::<u32>().ok()).any(|k| k >= r.disease_min)) {
+        top = Class::Open;
+    }
     Some((top, c.iter().filter(|x| **x == Class::Expanded).count()))
 }
 

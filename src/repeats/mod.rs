@@ -76,6 +76,10 @@ pub struct VariantCall {
     /// from there on the reads look alike however long the allele is
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_end: Option<Vec<bool>>,
+    /// lengths beside the genotype that several spanning reads show: more than one length per
+    /// chromosome copy, as in a mosaic; copies -> reads
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<BTreeMap<u32, u32>>,
     /// longest allele a read of this sample can span
     #[serde(skip)]
     pub span_max: u32,
@@ -218,6 +222,8 @@ struct Evidence {
     exact: Vec<Vec<u32>>,
     bounds: Vec<Vec<u32>>,
     irr: Vec<u32>,
+    /// of these, reads whose mate lies in the repeat too: the pair may come from elsewhere
+    adrift: Vec<u32>,
     /// bounds of flanking reads that fit no spanning read (single-repeat loci)
     foreign: Vec<Vec<u32>>,
     flank_reads: u32,
@@ -316,11 +322,12 @@ fn without(reads: &[Vec<u8>], from: &[u8], to: &[u8]) -> Option<Vec<Vec<u8>>> {
     }).collect())
 }
 
-fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], lone: &[bool]) -> Evidence {
+fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], lone: &[bool], adrift: &[bool]) -> Evidence {
+    let mut irr_adrift = vec![0u32; l.repeats().count()];
     let whole = uninterrupted(&l.id, reads);
     let reads = whole.as_deref().unwrap_or(reads);
     let nrep = l.repeats().count();
-    let mut ev = Evidence { exact: vec![vec![]; nrep], bounds: vec![vec![]; nrep], irr: vec![0; nrep], foreign: vec![vec![]; nrep], flank_reads: 0, read_len: 0 };
+    let mut ev = Evidence { exact: vec![vec![]; nrep], bounds: vec![vec![]; nrep], irr: vec![0; nrep], adrift: vec![0; nrep], foreign: vec![vec![]; nrep], flank_reads: 0, read_len: 0 };
     // a single repeat: keep the stretches of spanning and flanking reads to compare them
     let keep = nrep == 1 && foreign_reads() && pos_model();
     let mut spans: Vec<Vec<u8>> = vec![];
@@ -442,10 +449,16 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], 
             (None, None) if lone.get(ri).copied().unwrap_or(false) => {}
             (None, None) => {
                 if let Some(k) = irr_of(seq) {
-                    ev.irr[k] += 1;
+                    if adrift.get(ri).copied().unwrap_or(false) { irr_adrift[k] += 1 } else { ev.irr[k] += 1 }
                 }
             }
             _ => {}
+        }
+    }
+    for ((n, a), kept) in ev.irr.iter_mut().zip(irr_adrift).zip(&mut ev.adrift) {
+        if *n > 0 {
+            *n += a;
+            *kept = a;
         }
     }
     if keep {
@@ -657,6 +670,7 @@ fn genotype(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bounds: &[u32
         ci: None,
         call_ci: vec![],
         open_end: None,
+        more: None,
         span_max: 0,
     }
 }
@@ -1133,6 +1147,7 @@ fn genotype_pos_phased(id: &str, unit: &[u8], ref_copies: u32, exact: &[u32], bo
         ci: Some(ci),
         call_ci,
         open_end: None,
+        more: None,
         span_max: (r.saturating_sub(FLANK + PARTIAL) / u) as u32,
     }
 }
@@ -1202,6 +1217,44 @@ fn mates_on() -> bool {
 /// LOCI_STR_MATES_FAR=0: only the places of the catalog
 fn mates_far() -> bool {
     std::env::var("LOCI_STR_MATES_FAR").map(|v| v != "0").unwrap_or(true)
+}
+
+/// Both reads of a pair made only of the unit: nothing tells where the pair comes from. Samples with a
+/// long ATXN8OS allele have such pairs at TCF4, ATXN1, AR and TBP too, and CNBP has CAGG pairs (1000G,
+/// 25 calls with both alleles spanned and such reads beside them). They count for a repeat only
+/// when another read inside it has its mate in a flank. LOCI_STR_IRR_PAIRS=0: always, as before
+fn irr_pairs() -> bool {
+    std::env::var("LOCI_STR_IRR_PAIRS").map(|v| v != "0").unwrap_or(true)
+}
+
+/// reads whose mate starts inside the repeat and holds neither flank; `names`: read name, does the
+/// mate start inside
+fn adrift(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], names: &[(Vec<u8>, bool)]) -> Vec<bool> {
+    let (la, ra) = (&refwin[l.start - FLANK - wstart..l.start - wstart], &refwin[l.end - wstart..l.end + FLANK - wstart]);
+    let flanked = |s: &[u8]| find(s, la, FLANK_MISMATCHES).is_some() || find(s, ra, FLANK_MISMATCHES).is_some();
+    names.iter().enumerate().map(|(i, (n, inside))| *inside && !names.iter().zip(reads).enumerate().any(|(j, (m, s))| j != i && m.0 == *n && flanked(s))).collect()
+}
+
+/// LOCI_STR_MORE=0: without the field `more`
+fn more_on() -> bool {
+    std::env::var("LOCI_STR_MORE").map(|v| v != "0").unwrap_or(true)
+}
+
+/// lengths a genotype of one or two alleles leaves out although at least 3 spanning reads and 10 %
+/// show them, 2 or more copies from each allele and more than its stutter gives (below 1 %): 1000G
+/// HG01891 AR 15/22 has 4 of 18 reads of 19. Homopolymers slip too much to tell
+fn more_lengths(v: &VariantCall) -> Option<BTreeMap<u32, u32>> {
+    if v.genotype.is_empty() || v.unit.len() < 2 {
+        return None;
+    }
+    let all: u32 = v.spanning_copies.values().sum();
+    let rates = stutter_rates(&v.id);
+    let share = |c: u32, a: u32| rates.map_or_else(|| stutter(c, a), |r| stutter_with(c, a, r));
+    let m: BTreeMap<u32, u32> = v.spanning_copies.iter().map(|(&c, &n)| (c, n)).filter(|&(c, n)| {
+        let slipped: f64 = v.genotype.iter().map(|&a| share(c, a)).fold(0.0, f64::max) * all as f64;
+        n >= 3 && n * 10 >= all && v.genotype.iter().all(|&a| a.abs_diff(c) >= 2) && 1.0 - poisson_cdf(n - 1, slipped) < 0.01
+    }).collect();
+    (!m.is_empty()).then_some(m)
 }
 
 /// is a mapped read at the locus one whose mate should hold the repeat? it stands within an insert
@@ -1444,7 +1497,19 @@ fn call_variants(l: &catalog::Locus, ev: &Evidence, ploidy: u8, dens: f64) -> Ve
             } else {
                 None
             };
-            genotype_pos_phased(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], ev.irr[k], ploidy, ev.read_len, ctx, pair, dens)
+            let call = |irr: u32| genotype_pos_phased(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], &ev.foreign[k], irr, ploidy, ev.read_len, ctx, pair, dens);
+            let mut v = call(ev.irr[k]);
+            if ev.adrift[k] > 0 {
+                // the interval reaches down to the length without the pairs of unknown origin
+                // (1000G HG02895 TCF4: 21 reads with a mate in a flank, 40 without)
+                let w = call(ev.irr[k] - ev.adrift[k]);
+                let down = |a: &mut [[u32; 2]], b: &[[u32; 2]]| a.iter_mut().zip(b).for_each(|(x, y)| x[0] = x[0].min(y[0]));
+                if let (Some(a), Some(b)) = (&mut v.ci, &w.ci) {
+                    down(a, b);
+                }
+                down(&mut v.call_ci, &w.call_ci);
+            }
+            v
         } else {
             genotype(&s.id, &s.seq, rc, &ev.exact[k], &ev.bounds[k], ev.irr[k], ploidy, dens, ev.read_len)
         };
@@ -1474,6 +1539,10 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
     }
     let mut per: Vec<Vec<Vec<u8>>> = vec![vec![]; loci.len()];
     let mut lone: Vec<Vec<bool>> = vec![vec![]; loci.len()];
+    // the name of each read and whether its mate starts inside the repeat
+    let mut mate_in: Vec<Vec<(Vec<u8>, bool)>> = vec![vec![]; loci.len()];
+    let pairs = irr_pairs();
+    let inside = |i: usize, r: &input::Read| (r.name.clone(), pairs && r.mate.is_some_and(|(_, m)| m + FLANK >= loci[i].start && m < loci[i].end));
     let anchored = irr_anchored();
     let mut dropped = 0u64;
     let mates = mates_on();
@@ -1491,6 +1560,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         if mates {
             for (i, seq) in by_mate(&r, &loci, &regions, &rids) {
                 per[i].push(seq);
+                mate_in[i].push(inside(i, &r));
                 lone[i].push(false);
                 rescued[i] += 1;
             }
@@ -1508,6 +1578,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         for (i, rg) in regions.iter().enumerate() {
             if r.rid == rids[i] && r.pos < rg.end && r.pos + span.max(1) > rg.start {
                 per[i].push(r.seq.to_ascii_uppercase());
+                mate_in[i].push(inside(i, &r));
                 lone[i].push(anchored && r.flags & 0x1 != 0 && r.flags & 0x2 == 0);
             }
         }
@@ -1526,6 +1597,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
             }
             for (i, seq) in by_mate(&r, &loci, &regions, &rids) {
                 per[i].push(seq);
+                mate_in[i].push(inside(i, &r));
                 lone[i].push(false);
                 rescued[i] += 1;
             }
@@ -1541,7 +1613,8 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         let w = input::fasta_region(o.reference, n, ws, l.end + WINDOW).map_err(|e| ("LO-E017", format!("{}: {e}", o.reference)))?;
         refwins.push((ws, w));
     }
-    let evs: Vec<Evidence> = loci.iter().zip(&refwins).zip(&per).zip(&lone).map(|(((l, (ws, w)), r), o)| collect(l, w, *ws, r, o)).collect();
+    let adrift: Vec<Vec<bool>> = loci.iter().zip(&refwins).zip(&per).zip(&mate_in).map(|(((l, (ws, w)), r), m)| adrift(l, w, *ws, r, m)).collect();
+    let evs: Vec<Evidence> = loci.iter().zip(&refwins).zip(&per).zip(&lone).zip(&adrift).map(|((((l, (ws, w)), r), o), a)| collect(l, w, *ws, r, o, a)).collect();
     // sex from the depth of the chrX loci against the autosomal ones, unless given
     let (sex, sex_from) = match o.sex {
         Some(s) => (s.to_string(), "given".to_string()),
@@ -1576,12 +1649,17 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
         let dens = if ev.read_len > FLANK { ev.flank_reads as f64 / ploidy as f64 / (ev.read_len - FLANK) as f64 } else { 0.0 };
         let mut variants = call_variants(l, ev, ploidy, dens);
         if let Some(sub) = split_locus(l) {
-            split_call(l, &sub, &collect(&sub, &refwins[li].1, refwins[li].0, &per[li], &lone[li]), ploidy, dens, &mut variants);
+            split_call(l, &sub, &collect(&sub, &refwins[li].1, refwins[li].0, &per[li], &lone[li], &adrift[li]), ploidy, dens, &mut variants);
         }
         if open_end() {
             for v in &mut variants {
                 let top = v.span_max;
                 v.open_end = v.ci.as_ref().map(|c| c.iter().map(|x| x[1] > top).collect::<Vec<_>>()).filter(|o| o.contains(&true));
+            }
+        }
+        if more_on() {
+            for v in &mut variants {
+                v.more = more_lengths(v);
             }
         }
         if l.id == "RFC1" && variants.len() == 1 && motif_on() {
@@ -1683,14 +1761,50 @@ mod tests {
         refwin.extend(b"CGG".repeat(10));
         refwin.extend(b"CTGGGCCTCGAGCGCCCGCAGCCCACCTCTCGGGGGCGGGCTCCC");
         let read = |start: &[u8], n: usize, end: &[u8]| [start, &b"CGG".repeat(n)[..], end].concat();
-        let ev = collect(&l, &refwin, 1000 - left, &[read(b"GCGTGCGGCAGCG", 43, b"CTGGGCCT")], &[]);
+        let ev = collect(&l, &refwin, 1000 - left, &[read(b"GCGTGCGGCAGCG", 43, b"CTGGGCCT")], &[], &[]);
         assert_eq!((ev.exact[0].clone(), ev.irr[0]), (vec![43], 0));
         // a whole flank with three errors (HG03469)
-        let ev = collect(&l, &refwin, 1000 - left, &[read(b"CCGGCCGGGGGCGTGCGGCCGCG", 42, b"C")], &[]);
+        let ev = collect(&l, &refwin, 1000 - left, &[read(b"CCGGCCGGGGGCGTGCGGCCGCG", 42, b"C")], &[], &[]);
         assert_eq!((ev.exact[0].len(), ev.bounds[0].len(), ev.irr[0]), (0, 1, 0));
         assert!((39..=42).contains(&ev.bounds[0][0]), "{:?}", ev.bounds);
         // only repeat stays a read inside it
-        assert_eq!(collect(&l, &refwin, 1000 - left, &[read(b"", 50, b"")], &[]).irr, vec![1]);
+        assert_eq!(collect(&l, &refwin, 1000 - left, &[read(b"", 50, b"")], &[], &[]).irr, vec![1]);
+    }
+
+    #[test]
+    fn a_pair_made_only_of_the_unit_needs_a_read_with_an_anchored_mate() {
+        // 1000G HG02054 TCF4: 51 such reads, none with a mate in a flank; called 15/267 instead of 15/21
+        let l = catalog::parse(r#"[{"LocusId":"T","LocusStructure":"(CAG)*","ReferenceRegion":"1:1000-1030"}]"#).unwrap().pop().unwrap();
+        let flank = |seed: u64| -> Vec<u8> { let mut x = seed; (0..100).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); b"ACGT"[(x >> 33) as usize % 4] }).collect() };
+        let refwin = [flank(1), b"CAG".repeat(10), flank(2)].concat();
+        let pure = b"CAG".repeat(50);
+        let edge = [&b"CAG".repeat(30)[..], &flank(2)[..60]].concat();
+        // a pair of two such reads, a third one whose mate starts inside but holds the flank
+        let reads = vec![pure.clone(), pure.clone(), pure.clone(), edge];
+        let names = [("a", true), ("a", true), ("b", true), ("b", true)].map(|(n, i)| (n.as_bytes().to_vec(), i));
+        let a = adrift(&l, &refwin, 900, &reads, &names);
+        assert_eq!(a[..3], [true, true, false]);
+        assert_eq!(collect(&l, &refwin, 900, &reads[..2], &[], &a[..2]).irr, vec![0]);
+        let ev = collect(&l, &refwin, 900, &reads, &[], &a);
+        assert_eq!((ev.irr, ev.adrift), (vec![3], vec![2]));
+    }
+
+    #[test]
+    fn a_third_length_is_named() {
+        let of = |id: &str, exact: &[u32]| {
+            let v = genotype_pos(id, b"GCA", 20, exact, &[], &[], 0, 2, 150, 0, 0.1);
+            (v.genotype.clone(), more_lengths(&v))
+        };
+        let mut r = vec![15; 7];
+        r.extend([22; 7]);
+        r.extend([19; 4]);
+        assert_eq!(of("AR", &r), (vec![15, 22], Some([(19, 4)].into())));
+        assert_eq!(of("AR", &r[..16]), (vec![15, 22], None));
+        // reads two copies short are stutter at TCF4
+        let mut r = vec![11; 10];
+        r.extend([25; 10]);
+        r.extend([23; 3]);
+        assert_eq!(of("TCF4", &r).1, None);
     }
 
     #[test]
@@ -1703,8 +1817,8 @@ mod tests {
         let read = b"CAG".repeat(50);
         let reads = vec![read.clone(), read];
         // one in a proper pair, one whose mate lies elsewhere
-        assert_eq!(collect(&l, &refwin, 900, &reads, &[false, true]).irr, vec![1]);
-        assert_eq!(collect(&l, &refwin, 900, &reads, &[]).irr, vec![2]);
+        assert_eq!(collect(&l, &refwin, 900, &reads, &[false, true], &[]).irr, vec![1]);
+        assert_eq!(collect(&l, &refwin, 900, &reads, &[], &[]).irr, vec![2]);
     }
 
     #[test]

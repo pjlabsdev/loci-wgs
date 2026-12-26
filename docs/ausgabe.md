@@ -63,6 +63,7 @@ Schema `genome.loci-wgs.repeats.v1`: catalog, sex (`male`, `female`, or `unknown
 - `lod`: log10 likelihood of the genotype over the next best
 - `ci`: per allele the copies within 95 % (0.83 log10 units) of the best, the other allele kept; wide for alleles seen only in flanking reads (not written with `LOCI_STR_POS=0`)
 - `open_end` (only when it applies to an allele): per allele `true` when its interval reaches lengths no read can span; the interval then has no upper end, whatever the second number in `ci` says
+- `more` (only when there is one): lengths beside the genotype that at least 3 spanning reads and 10 % show, more than stutter explains (copies: reads). The sample then has more than two lengths, as in a mosaic of cells or with reads of a sister gene (NOTCH2NL)
 
 The TSV holds one line per repeat: sample, locus, variant, unit, reference copies, genotype, evidence and the three read counts.
 

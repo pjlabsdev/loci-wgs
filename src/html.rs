@@ -861,7 +861,7 @@ fn details_tab(d: &Data, de: bool) -> String {
         let mut reads = vec![];
         for l in list(&r["loci"]) {
             for v in list(&l["variants"]) {
-                let ci = list(&v["ci"]).iter().enumerate().map(|(i, c)| if v["open_end"][i] == true { format!("≥{}", val(&c[0])) } else { format!("{}-{}", val(&c[0]), val(&c[1])) }).collect::<Vec<_>>().join(" / ");
+                let ci = list(&v["ci"]).iter().enumerate().map(|(i, c)| if v["open_end"][i] == true { format!("≥{}", val(&c[0])) } else { format!("{}-{}", val(&c[0]), val(&c[1])) }).collect::<Vec<_>>().join(" / ") + &v["more"].as_object().map(|m| m.iter().map(|(c, n)| format!(" + {c} ({} Reads)", val(n))).collect::<String>()).unwrap_or_default();
                 rows.push(vec![
                     esc(&val(&v["id"])),
                     esc(&format!("{}:{}", val(&l["contig"]), val(&l["start"]))),

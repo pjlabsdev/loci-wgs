@@ -71,7 +71,7 @@ The TSV holds one line per repeat: sample, locus, variant, unit, reference copie
 
 Schema `genome.loci-wgs.pgx.v1`: the allele definitions used and per gene:
 
-- `diplotype`: the two star alleles, for CYP2D6 with copies and hybrids (`*2x2`, `*36+*10`, `*68+*4`); for genes reported as combinations (`combination`: DPYD, CACNA1S, CFTR, RYR1) the first lists the variants on both chromosomes and the second also those on one
+- `diplotype`: the two star alleles, for CYP2D6 with copies and hybrids (`*2x2`, `*36+*10`, `*68+*4`); for genes reported as combinations (`combination`: DPYD, CACNA1S, CFTR, RYR1) the first lists the variants on both chromosomes and the second also those on one (an allele only in the first lies on the other chromosome than the larger allele with the same variant)
 - `phenotype`: phenotype of the diplotype as PharmCAT assigns it (when the data folder holds the phenotype files), not given for a CYP2D6 hybrid without its partner allele, for *13 or with three alleles
 - `lod`: log10 likelihood over the next diplotype that differs; `equal`: diplotypes that explain the reads as well (phase unknown); `equal_odds`: for each of them how many times more often the call is expected from the allele counts of 1000 Genomes (not for CYP2D6 with copies or hybrids; `LOCI_PGX_ODDS=0`: left out); `alternatives`: the next five with their distance
 - `unexplained`: positions whose reads the diplotype does not explain (a variant no named allele has); `low_coverage`: positions with fewer than 5 reads

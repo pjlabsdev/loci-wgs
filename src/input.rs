@@ -91,14 +91,23 @@ pub fn header(path: &str, reference: Option<&str>) -> std::io::Result<Header> {
 /// which reads to keep: (reference id, 0-based start, end) ranges; a read is kept when it overlaps one
 struct Sel {
     at: Vec<(usize, usize, usize)>,
+    take: Take,
+}
+
+/// what the caller needs beside the mapped reads
+#[derive(Clone, Copy)]
+pub struct Take {
     /// also unmapped reads, which stand at the position of their mapped mate
-    mates: bool,
+    pub mates: bool,
+    /// the base qualities; without them `qual` is empty and the largest block of a CRAM slice
+    /// stays packed (LOCI_CRAM_QUAL=1: always unpacked, as before)
+    pub quals: bool,
 }
 
 fn convert<R: noodles::sam::alignment::Record>(r: &R, sel: &Sel, header: &noodles::sam::Header) -> std::io::Result<Option<Read>> {
     let flags = r.flags()?.bits();
     let Some(rid) = r.reference_sequence_id(header).transpose()? else { return Ok(None) };
-    if !sel.at.iter().any(|x| x.0 == rid) || flags & FLAG_UNMAPPED != 0 && !sel.mates {
+    if !sel.at.iter().any(|x| x.0 == rid) || flags & FLAG_UNMAPPED != 0 && !sel.take.mates {
         return Ok(None);
     }
     let Some(start) = r.alignment_start().transpose()? else { return Ok(None) };
@@ -115,8 +124,10 @@ fn convert<R: noodles::sam::alignment::Record>(r: &R, sel: &Sel, header: &noodle
         let op = op?;
         cigar.push((op.kind(), op.len()));
     }
-    let seq: Vec<u8> = r.sequence().iter().collect();
-    let qual: Vec<u8> = r.quality_scores().iter().collect::<std::io::Result<Vec<u8>>>()?;
+    // the iterator does not know its length
+    let mut seq: Vec<u8> = Vec::with_capacity(r.sequence().len());
+    seq.extend(r.sequence().iter());
+    let qual: Vec<u8> = if sel.take.quals { r.quality_scores().iter().collect::<std::io::Result<Vec<u8>>>()? } else { vec![] };
     let name = r.name().map(|n| n.to_vec()).unwrap_or_default();
     let mate = match (r.mate_reference_sequence_id(header).transpose()?, r.mate_alignment_start().transpose()?) {
         (Some(m), Some(p)) => Some((m, p.get() - 1)),
@@ -142,21 +153,22 @@ pub struct Region {
 
 /// call `f` for every mapped read that overlaps one of the regions, in file order (each read once)
 pub fn for_each_read_in(path: &str, reference: Option<&str>, regions: &[Region], threads: usize, f: impl FnMut(Read)) -> std::io::Result<u64> {
-    reads_in(path, reference, regions, false, threads, f)
+    reads_in(path, reference, regions, Take { mates: false, quals: true }, threads, f)
 }
 
-/// as `for_each_read_in`, and with `mates` also the unmapped reads whose mate lies in a region
-pub fn reads_in(path: &str, reference: Option<&str>, regions: &[Region], mates: bool, threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
+/// as `for_each_read_in`, with the unmapped reads whose mate lies in a region or without base
+/// qualities
+pub fn reads_in(path: &str, reference: Option<&str>, regions: &[Region], take: Take, threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
     let indexed = has_index(path);
     let mut seen = 0u64;
     if is_cram(path) {
-        return cram_parallel(path, reference, regions, mates, indexed, threads.max(1), f);
+        return cram_parallel(path, reference, regions, take, indexed, threads.max(1), f);
     }
     let workers = std::num::NonZero::new(threads.clamp(1, 8)).unwrap();
     let file = std::fs::File::open(path)?;
     let mut rd = noodles::bam::io::Reader::from(noodles::bgzf::io::MultithreadedReader::with_worker_count(workers, std::io::BufReader::with_capacity(4 << 20, file)));
     let h = rd.read_header()?;
-    let sel = selector(&h, regions, mates)?;
+    let sel = selector(&h, regions, take)?;
     if indexed {
         let index = noodles::bam::fs::read_associated_index(path).or_else(|_| {
             let alt = path.strip_suffix(".bam").map(|b| format!("{b}.bai")).unwrap_or_default();
@@ -179,7 +191,7 @@ pub fn reads_in(path: &str, reference: Option<&str>, regions: &[Region], mates: 
             for r in rd.query(&h, &index, &region)?.records() {
                 let r = r?;
                 seen += 1;
-                if let Some(x) = convert(&r, &Sel { at: vec![(rid, a, b)], mates }, &h)? {
+                if let Some(x) = convert(&r, &Sel { at: vec![(rid, a, b)], take }, &h)? {
                     f(x);
                 }
             }
@@ -197,7 +209,7 @@ pub fn reads_in(path: &str, reference: Option<&str>, regions: &[Region], mates: 
 }
 
 /// the regions as reference ids of the header
-fn selector(h: &noodles::sam::Header, regions: &[Region], mates: bool) -> std::io::Result<Sel> {
+fn selector(h: &noodles::sam::Header, regions: &[Region], take: Take) -> std::io::Result<Sel> {
     let at = regions
         .iter()
         .map(|r| {
@@ -205,16 +217,17 @@ fn selector(h: &noodles::sam::Header, regions: &[Region], mates: bool) -> std::i
             Ok((id, r.start, r.end))
         })
         .collect::<std::io::Result<Vec<_>>>()?;
-    Ok(Sel { at, mates })
+    Ok(Sel { at, take })
 }
 
 fn decode_container(c: &noodles::cram::io::reader::Container, repo: &noodles::fasta::Repository, h: &noodles::sam::Header, want: &Sel) -> std::io::Result<(u64, Vec<Read>)> {
     let ch = c.compression_header()?;
+    let all = want.take.quals || std::env::var("LOCI_CRAM_QUAL").is_ok_and(|v| v == "1");
     let mut out = Vec::new();
     let mut n = 0u64;
     for slice in c.slices() {
         let slice = slice?;
-        let (core, ext) = slice.decode_blocks()?;
+        let (core, ext) = if all { slice.decode_blocks()? } else { slice.decode_blocks_without_quality_scores(&ch)? };
         for r in slice.records(repo.clone(), h, &ch, &core, &ext)? {
             n += 1;
             if let Some(x) = convert(&r, want, h)? {
@@ -243,30 +256,61 @@ fn ref_stretch() -> bool {
 /// slice start to the last slice end; other contigs whole
 struct Stretch {
     path: String,
-    index: noodles::fasta::fai::Index,
+    index: std::sync::Arc<noodles::fasta::fai::Index>,
     win: HashMap<Vec<u8>, (usize, usize)>,
 }
 
 impl noodles::fasta::repository::Adapter for Stretch {
     fn get(&mut self, name: &[u8]) -> Option<std::io::Result<noodles::fasta::Record>> {
         use noodles::fasta::record::{Definition, Sequence};
-        let rec = self.index.as_ref().iter().find(|r| r.name() == name)?;
+        let rec = (*self.index).as_ref().iter().find(|r| r.name() == name)?;
         let len = rec.length() as usize;
-        Some((|| {
-            let mut rd = noodles::fasta::io::indexed_reader::Builder::default().set_index(self.index.clone()).build_from_path(&self.path)?;
-            let Some(&(a, b)) = self.win.get(name) else {
-                let region = String::from_utf8_lossy(name).parse().map_err(other)?;
-                return rd.query(&region);
-            };
-            let b = b.min(len);
-            if a >= b {
-                return Ok(noodles::fasta::Record::new(Definition::new(name.to_vec(), None), Sequence::with_offset(Vec::new(), a.min(len))));
-            }
-            let region = format!("{}:{}-{}", String::from_utf8_lossy(name), a + 1, b).parse().map_err(other)?;
-            let seq: Vec<u8> = rd.query(&region)?.sequence().as_ref().to_vec();
-            Ok(noodles::fasta::Record::new(Definition::new(name.to_vec(), None), Sequence::with_offset(seq, a)))
-        })())
+        let (a, b) = self.win.get(name).copied().unwrap_or((0, len));
+        let (a, b) = (a.min(len), b.min(len));
+        Some(stretch_of_fasta(&self.path, rec, a, b).map(|seq| noodles::fasta::Record::new(Definition::new(name.to_vec(), None), Sequence::with_offset(seq, a))))
     }
+}
+
+/// bases a..b (0-based, end exclusive, within the sequence) as they stand in the file: one read of
+/// the lines and the line ends left out. noodles looks for a line end in every buffer; with
+/// slices over a long stretch that was two thirds of a pharmacogene run (callgrind, 1000G HG01510)
+fn stretch_of_fasta(path: &str, rec: &noodles::fasta::fai::Record, a: usize, b: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read as _, Seek, SeekFrom};
+    if a >= b {
+        return Ok(vec![]);
+    }
+    if packed(path) {
+        let mut rd = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(path)?;
+        let region = noodles::core::Region::new(rec.name(), noodles::core::Position::try_from(a + 1).map_err(other)?..=noodles::core::Position::try_from(b).map_err(other)?);
+        return Ok(rd.query(&region)?.sequence().as_ref().to_vec());
+    }
+    let (bases, width) = (rec.line_base_count().get() as usize, rec.line_width().get() as usize);
+    let at = |p: usize| p / bases * width + p % bases;
+    let (from, to) = (at(a), at(b - 1) + 1);
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(rec.position() + from as u64))?;
+    let mut seq = Vec::with_capacity(to - from);
+    file.take((to - from) as u64).read_to_end(&mut seq)?;
+    if seq.len() < to - from {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, format!("{path} ends within {}", rec.name())));
+    }
+    // move the lines together, the first may start in the middle
+    let (mut kept, mut p) = (0, 0);
+    let mut line = bases - a % bases;
+    while p < seq.len() {
+        let n = line.min(seq.len() - p);
+        seq.copy_within(p..p + n, kept);
+        kept += n;
+        p += n + width - bases;
+        line = bases;
+    }
+    seq.truncate(kept);
+    Ok(seq)
+}
+
+/// a FASTA packed with bgzip has another index of its own (.gzi)
+fn packed(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|x| x == "gz" || x == "bgz")
 }
 
 /// reference for CRAM decoding that reads only the stretches the chosen slices cover, zero
@@ -304,12 +348,12 @@ impl noodles::fasta::repository::Adapter for Windows {
     }
 }
 
-fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], mates: bool, indexed: bool, threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
+fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], take: Take, indexed: bool, threads: usize, mut f: impl FnMut(Read)) -> std::io::Result<u64> {
     use std::io::{Seek, SeekFrom};
     let file = std::fs::File::open(path)?;
     let mut rd = noodles::cram::io::Reader::new(std::io::BufReader::with_capacity(4 << 20, file));
     let h = rd.read_header()?;
-    let want = selector(&h, regions, mates)?;
+    let want = selector(&h, regions, take)?;
     // container offsets of the regions (with index), or every container (without)
     let mut spans: HashMap<Vec<u8>, Vec<(usize, usize)>> = HashMap::new();
     let mut contig_of: HashMap<u64, usize> = HashMap::new();
@@ -376,10 +420,11 @@ fn cram_parallel(path: &str, reference: Option<&str>, regions: &[Region], mates:
             }
             noodles::fasta::Repository::new(Windows { path: src.to_string(), lens, win: spans })
         }
-        _ => cram_repo(reference)?,
+        Some(src) => noodles::fasta::Repository::new(Stretch { path: src.to_string(), index: std::sync::Arc::new(noodles::fasta::fai::fs::read(format!("{src}.fai"))?), win: HashMap::new() }),
+        None => noodles::fasta::Repository::default(),
     };
     let fai = match reference {
-        Some(src) if stretched => Some(noodles::fasta::fai::fs::read(format!("{src}.fai"))?),
+        Some(src) if stretched => Some(std::sync::Arc::new(noodles::fasta::fai::fs::read(format!("{src}.fai"))?)),
         _ => None,
     };
     let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, u64, noodles::cram::io::reader::Container)>(threads * 2);
@@ -480,19 +525,28 @@ pub fn fasta_contigs(path: &str) -> std::io::Result<std::collections::HashMap<St
     Ok(rd.index().as_ref().iter().map(|r| (String::from_utf8_lossy(r.name().as_ref()).into_owned(), r.length() as usize)).collect())
 }
 
-/// bases start..end (0-based, end exclusive) of one sequence of a FASTA with .fai index, upper case
-pub fn fasta_region(path: &str, name: &str, start: usize, end: usize) -> std::io::Result<Vec<u8>> {
-    let mut rd = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(path)?;
-    let region = format!("{name}:{}-{}", start + 1, end).parse().map_err(other)?;
-    let rec = rd.query(&region)?;
-    Ok(rec.sequence().as_ref().iter().map(|b| b.to_ascii_uppercase()).collect())
+/// a FASTA with .fai index, the index read once for many regions
+pub struct Fasta {
+    path: String,
+    index: noodles::fasta::fai::Index,
+}
+
+impl Fasta {
+    pub fn open(path: &str) -> std::io::Result<Self> {
+        Ok(Fasta { path: path.to_string(), index: noodles::fasta::fai::fs::read(format!("{path}.fai"))? })
+    }
+
+    /// bases start..end (0-based, end exclusive, cut at the end of the sequence), upper case
+    pub fn region(&self, name: &str, start: usize, end: usize) -> std::io::Result<Vec<u8>> {
+        let rec = self.index.as_ref().iter().find(|r| r.name() == name.as_bytes()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("invalid reference sequence name: {name}")))?;
+        let mut seq = stretch_of_fasta(&self.path, rec, start, end.min(rec.length() as usize))?;
+        seq.make_ascii_uppercase();
+        Ok(seq)
+    }
 }
 
 pub fn fasta_seq(path: &str, name: &str) -> std::io::Result<Vec<u8>> {
-    let mut rd = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(path)?;
-    let region = name.parse().map_err(other)?;
-    let rec = rd.query(&region)?;
-    Ok(rec.sequence().as_ref().iter().map(|b| b.to_ascii_uppercase()).collect())
+    Fasta::open(path)?.region(name, 0, usize::MAX)
 }
 
 /// error code for a failed read of the input: missing file, missing reference, damaged file
@@ -508,4 +562,43 @@ pub fn fail_code(path: &str, reference: Option<&str>, e: std::io::Error) -> crat
         return ("LO-E017", format!("{path}: {e}"));
     }
     ("LO-E013", format!("{path}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stretch_of_the_reference_matches_noodles() {
+        let dir = std::env::temp_dir().join(format!("loci-fasta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let seq: Vec<u8> = (0..47usize).map(|i| b"ACGTNacgt"[i * i % 9]).collect();
+        for (k, end) in ["\n", "\r\n"].iter().enumerate() {
+            let path = dir.join(format!("{k}.fa"));
+            let mut text = format!(">x\nACGT{end}>y z\n").into_bytes();
+            let at = text.len();
+            for line in seq.chunks(10) {
+                text.extend(line);
+                text.extend(end.as_bytes());
+            }
+            std::fs::write(&path, &text).unwrap();
+            let path = path.to_str().unwrap();
+            std::fs::write(format!("{path}.fai"), format!("x\t4\t3\t4\t{}\ny\t47\t{at}\t10\t{}\n", 4 + end.len(), 10 + end.len())).unwrap();
+            let fasta = Fasta::open(path).unwrap();
+            for a in 0..47 {
+                for b in a + 1..=50 {
+                    assert_eq!(fasta.region("y", a, b).unwrap(), seq[a..b.min(47)].to_ascii_uppercase(), "{a} {b}");
+                }
+            }
+            assert_eq!(fasta_seq(path, "x").unwrap(), b"ACGT");
+            let mut rd = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(path).unwrap();
+            let rec = rd.query(&"y:8-33".parse().unwrap()).unwrap();
+            assert_eq!(stretch_of_fasta(path, &fasta.index.as_ref()[1], 7, 33).unwrap(), rec.sequence().as_ref());
+            assert!(fasta.region("w", 0, 1).is_err());
+            // cut off file
+            std::fs::write(path, &text[..text.len() - 4]).unwrap();
+            assert!(fasta.region("y", 40, 47).is_err());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

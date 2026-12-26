@@ -431,9 +431,8 @@ fn pgx_calls(v: &Value) -> BTreeMap<String, Pgx> {
             let split = |s: &str| -> Vec<String> { s.split(" + ").filter(|x| *x != "Reference" && !x.is_empty()).map(String::from).collect() };
             let hom = split(&dip[0]);
             let mut c = BTreeMap::new();
-            for a in split(&dip[1]) {
-                let n = if hom.contains(&a) { 2 } else { 1 };
-                c.insert(a, n);
+            for a in hom.into_iter().chain(split(&dip[1])) {
+                *c.entry(a).or_insert(0) += 1;
             }
             m.insert(name, Pgx::Combo(c));
         } else {

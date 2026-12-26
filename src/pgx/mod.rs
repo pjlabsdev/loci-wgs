@@ -186,6 +186,64 @@ fn drop_choices(opts: &mut [Vec<usize>], obs: &[Vec<u32>]) {
     }
 }
 
+/// An allele of several variants (DPYD HapB3: c.1129-5923C>G and c.1236G>A) needs each of them, and
+/// its variants are not counted again as the allele of one of them. Before, one HapB3 counted as
+/// two alleles: activity score 1.0 instead of 1.5. LOCI_PGX_WHOLE=0: as before
+fn whole() -> bool {
+    std::env::var("LOCI_PGX_WHOLE").map(|v| v != "0").unwrap_or(true)
+}
+
+/// the alleles of a gene reported per variant, as names
+struct Whole {
+    both: Vec<String>,
+    /// on one chromosome, and certainly not on the one of `one`
+    apart: Vec<String>,
+    one: Vec<String>,
+    quality: f64,
+    /// variants that are no part of a whole allele (c.1236G>A without c.1129-5923C>G)
+    rest: Vec<String>,
+}
+
+/// index and name of an allele and the variants it is made of (position, VCF allele)
+type Named<'a> = (usize, &'a str, Vec<(usize, usize)>);
+
+fn whole_alleles(g: &defs::Gene, variants: &[VariantObs]) -> Whole {
+    // per variant how often it is there and not yet part of an allele
+    let mut left: Vec<Vec<usize>> = variants.iter().map(|v| (0..v.alleles.len()).map(|x| v.genotype.iter().filter(|&&g| g == x).count()).collect()).collect();
+    let mut named: Vec<Named> = g.alleles.iter().enumerate().filter(|(_, a)| !a.reference).map(|(i, a)| (i, a.name.as_str(), a.allows.iter().enumerate().filter(|(_, x)| x.len() == 1 && x[0] != 0).map(|(v, x)| (v, x[0])).collect())).collect();
+    // the alleles of most variants first
+    named.sort_by_key(|x| (std::cmp::Reverse(x.2.len()), x.0));
+    let mut r = Whole { both: vec![], apart: vec![], one: vec![], quality: f64::INFINITY, rest: vec![] };
+    let mut found = vec![];
+    for (i, name, own) in &named {
+        let Some(n) = own.iter().map(|&(v, x)| left[v][x]).min() else { continue };
+        r.quality = own.iter().map(|&(v, _)| variants[v].quality).fold(r.quality, f64::min);
+        for &(v, x) in own {
+            left[v][x] -= n;
+        }
+        // a variant on both chromosomes, on one of them within a larger allele: the two
+        // alleles lie on different chromosomes
+        let apart = n == 1 && own.len() == 1 && variants[own[0].0].genotype == [own[0].1; 2];
+        if n > 0 {
+            found.push((*i, name.to_string(), n, apart));
+        }
+    }
+    found.sort_by_key(|x| x.0);
+    for (_, name, n, apart) in found {
+        match (n, apart) {
+            (2, _) => r.both.push(name),
+            (_, true) => r.apart.push(name),
+            _ => r.one.push(name),
+        }
+    }
+    for (v, l) in variants.iter().zip(&left) {
+        if v.quality > 2.0 && l.iter().skip(1).any(|&n| n > 0) {
+            r.rest.push(if v.rsid.is_empty() { v.hgvs.clone() } else { v.rsid.clone() });
+        }
+    }
+    r
+}
+
 /// genes whose named alleles are single variants that combine on one chromosome (as PharmCAT)
 pub const COMBINATION: &[&str] = &["CACNA1S", "CFTR", "DPYD", "RYR1"];
 /// a position with fewer reads is reported as low coverage
@@ -740,19 +798,26 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
     if combination {
         let (mut hom, mut het) = (vec![], vec![]);
         let mut q = f64::INFINITY;
-        for a in g.alleles.iter().filter(|a| !a.reference) {
-            // the variant this allele is named for and its alternative allele
-            let Some((vi, alt)) = a.allows.iter().enumerate().find_map(|(i, x)| (x.len() == 1 && x[0] != 0).then(|| (i, x[0]))) else { continue };
-            let gt = variants[vi].genotype;
-            q = q.min(variants[vi].quality);
-            match gt.iter().filter(|&&x| x == alt).count() {
-                2 => hom.push(a.name.clone()),
-                1 => het.push(a.name.clone()),
-                _ => {}
+        let mut other = vec![];
+        if whole() {
+            let r = whole_alleles(g, &variants);
+            (hom, other, het, q) = (r.both, r.apart, r.one, r.quality);
+            unexplained.extend(r.rest);
+        } else {
+            for a in g.alleles.iter().filter(|a| !a.reference) {
+                // the variant this allele is named for and its alternative allele
+                let Some((vi, alt)) = a.allows.iter().enumerate().find_map(|(i, x)| (x.len() == 1 && x[0] != 0).then(|| (i, x[0]))) else { continue };
+                let gt = variants[vi].genotype;
+                q = q.min(variants[vi].quality);
+                match gt.iter().filter(|&&x| x == alt).count() {
+                    2 => hom.push(a.name.clone()),
+                    1 => het.push(a.name.clone()),
+                    _ => {}
+                }
             }
         }
         let join = |v: &[String]| if v.is_empty() { "Reference".to_string() } else { v.join(" + ") };
-        diplotype = [join(&hom), join(&[hom.clone(), het].concat())];
+        diplotype = [join(&[hom.clone(), other].concat()), join(&[hom, het].concat())];
         lod = if q.is_finite() { q } else { 0.0 };
         equal = vec![];
         alternatives = vec![];
@@ -1024,6 +1089,29 @@ mod tests {
         // an allele that needs the alt where the reads show none is not helped
         let gl = genotype_lik(&[30, 0], READ_ERROR, None);
         assert_eq!(novel_gain(&gl, &[1], &[0]), 0.0);
+    }
+
+    #[test]
+    fn an_allele_of_two_variants_counts_once() {
+        let names = ["Reference", "A", "A,B", "C"];
+        let allows: [[usize; 3]; 4] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 0, 1]];
+        // a position an allele does not name allows everything
+        let alleles = (0..4).map(|i| defs::Named { name: names[i].into(), reference: i == 0, defined: 0, allows: allows[i].iter().map(|&x| if i == 0 || x > 0 { vec![x] } else { vec![0, 1] }).collect() }).collect();
+        let g = defs::Gene { name: "DPYD".into(), chrom: "chr1".into(), version: String::new(), variants: vec![], alleles };
+        let f = |n: [usize; 3]| {
+            let v: Vec<VariantObs> = n.iter().enumerate().map(|(i, &n)| VariantObs { position: i, rsid: format!("rs{i}"), hgvs: String::new(), alleles: vec!["C".into(), "T".into()], reads: vec![20, 20], other_reads: 0, genotype: [[0, 0], [0, 1], [1, 1]][n], quality: 5.0 }).collect();
+            let r = whole_alleles(&g, &v);
+            [r.both, r.apart, r.one, r.rest].map(|x| x.join(" "))
+        };
+        assert_eq!(f([0, 0, 0]), ["", "", "", ""]);
+        // HapB3 on one chromosome, not c.1129-5923C>G beside it
+        assert_eq!(f([1, 1, 1]), ["", "", "A,B C", ""]);
+        assert_eq!(f([2, 2, 0]), ["A,B", "", "", ""]);
+        assert_eq!(f([1, 0, 0]), ["", "", "A", ""]);
+        // one of the two variants alone is not the allele
+        assert_eq!(f([0, 1, 0]), ["", "", "", "rs1"]);
+        // the second A lies on the other chromosome
+        assert_eq!(f([2, 1, 0]), ["", "A", "A,B", ""]);
     }
 
     #[test]

@@ -134,15 +134,42 @@ fn find(read: &[u8], anchor: &[u8], max_mm: u32) -> Option<usize> {
     best.map(|b| b.1)
 }
 
-/// end of the anchor in the read with at most `max` edits (substitutions, insertions,
-/// deletions), the leftmost of the cheapest, if no other place fits nearly as well; for reads whose flank carries an indel, which the
-/// search with mismatches misses (1000G HG02838 C9ORF72: the 6-copy allele has one more C in the
-/// left flank, 11 reads that span it counted 1)
-fn find_edit_end(read: &[u8], anchor: &[u8], max: u32) -> Option<usize> {
+/// per base of the read the least edits of the whole anchor against a stretch that ends there:
+/// the columns of the alignment as bit vectors (Myers 1999), one step per base for an anchor of
+/// up to 64 bases. The table cell by cell was a fifth of a repeats run (callgrind, 1000G HG00189)
+fn edit_ends(read: &[u8], anchor: &[u8]) -> Vec<u32> {
+    let m = anchor.len();
+    if m == 0 || m > 64 {
+        return edit_ends_by_cell(read, anchor);
+    }
+    let mut eq = [0u64; 256];
+    for (i, &b) in anchor.iter().enumerate() {
+        eq[b as usize] |= 1 << i;
+    }
+    let (mut up, mut down, mut score) = (u64::MAX, 0u64, m as u32);
+    let last = 1u64 << (m - 1);
+    read.iter().map(|&c| {
+        let x = eq[c as usize];
+        let v = x | down;
+        let h = (((x & up).wrapping_add(up)) ^ up) | x;
+        let (plus, minus) = (down | !(h | up), up & h);
+        if plus & last != 0 {
+            score += 1;
+        } else if minus & last != 0 {
+            score -= 1;
+        }
+        // the anchor may start at any base: row 0 costs nothing
+        let (plus, minus) = (plus << 1, minus << 1);
+        up = minus | !(v | plus);
+        down = plus & v;
+        score
+    }).collect()
+}
+
+fn edit_ends_by_cell(read: &[u8], anchor: &[u8]) -> Vec<u32> {
     let m = anchor.len();
     let mut col: Vec<u32> = (0..=m as u32).collect();
-    let mut ends: Vec<u32> = Vec::with_capacity(read.len());
-    for &c in read {
+    read.iter().map(|&c| {
         let mut diag = col[0];
         col[0] = 0;
         for i in 1..=m {
@@ -150,8 +177,16 @@ fn find_edit_end(read: &[u8], anchor: &[u8], max: u32) -> Option<usize> {
             col[i] = (diag + (anchor[i - 1] != c) as u32).min(col[i - 1] + 1).min(up + 1);
             diag = up;
         }
-        ends.push(col[m]);
-    }
+        col[m]
+    }).collect()
+}
+
+/// end of the anchor in the read with at most `max` edits (substitutions, insertions,
+/// deletions), the leftmost of the cheapest, if no other place fits nearly as well; for reads whose flank carries an indel, which the
+/// search with mismatches misses (1000G HG02838 C9ORF72: the 6-copy allele has one more C in the
+/// left flank, 11 reads that span it counted 1)
+fn find_edit_end(read: &[u8], anchor: &[u8], max: u32) -> Option<usize> {
+    let ends = edit_ends(read, anchor);
     let (j, &c) = ends.iter().enumerate().min_by_key(|&(_, &c)| c)?;
     // a flank that fits as well, or one edit worse, three or more bases away is no anchor: a
     // flank that repeats itself (AFF2: CCGCCGCCGCCGCC before GCC) fits shifted by a unit
@@ -181,12 +216,12 @@ pub const PARTIAL: usize = 8;
 /// the read stretch ends with the first k bases of the right flank (k from PARTIAL to FLANK - 1,
 /// at most one mismatch): k
 fn partial_end(tail: &[u8], ra: &[u8], units: &[&[u8]]) -> Option<usize> {
-    (PARTIAL..ra.len()).rev().find(|&k| k <= tail.len() && tail[tail.len() - k..].iter().zip(&ra[..k]).filter(|(a, b)| a != b).count() <= 1 && units.iter().all(|u| align::in_repeat(u, &tail[tail.len() - k..]) > 1))
+    (PARTIAL..ra.len()).rev().find(|&k| k <= tail.len() && tail[tail.len() - k..].iter().zip(&ra[..k]).filter(|(a, b)| a != b).count() <= 1 && units.iter().all(|u| align::in_repeat_within(u, &tail[tail.len() - k..], 1) > 1))
 }
 
 /// the read stretch starts with the last k bases of the left flank: k
 fn partial_start(head: &[u8], la: &[u8], units: &[&[u8]]) -> Option<usize> {
-    (PARTIAL..la.len()).rev().find(|&k| k <= head.len() && head[..k].iter().zip(&la[la.len() - k..]).filter(|(a, b)| a != b).count() <= 1 && units.iter().all(|u| align::in_repeat(u, &head[..k]) > 1))
+    (PARTIAL..la.len()).rev().find(|&k| k <= head.len() && head[..k].iter().zip(&la[la.len() - k..]).filter(|(a, b)| a != b).count() <= 1 && units.iter().all(|u| align::in_repeat_within(u, &head[..k], 1) > 1))
 }
 
 /// LOCI_STR_PARTIAL=0 checks a partial flank only against the repeat next to it, as before (the
@@ -343,7 +378,7 @@ fn collect(l: &catalog::Locus, refwin: &[u8], wstart: usize, reads: &[Vec<u8>], 
     let umax = units.iter().map(|u| u.len()).max().unwrap_or(1);
     let all_units: Vec<&[u8]> = units.iter().map(|u| u.as_slice()).collect();
     // the repeat a whole read lies in, if any
-    let irr_of = |seq: &[u8]| units.iter().position(|u| (align::in_repeat(u, seq) as usize) <= seq.len() / 12);
+    let irr_of = |seq: &[u8]| units.iter().position(|u| align::in_repeat_within(u, seq, (seq.len() / 12) as u32) as usize <= seq.len() / 12);
     for (ri, seq) in reads.iter().enumerate() {
         ev.read_len = ev.read_len.max(seq.len());
         let mut lp = find(seq, la, FLANK_MISMATCHES).map(|p| p + FLANK);
@@ -1324,6 +1359,7 @@ fn homes(mut away: Vec<(usize, usize, usize)>, loci: &[catalog::Locus], h: &inpu
     let known = if at.is_empty() { Default::default() } else { input::fasta_contigs(reference)? };
     let mut absent = std::collections::BTreeSet::new();
     let mut good = vec![];
+    let fasta = input::Fasta::open(reference)?;
     for (i, rid, a, b) in at {
         let c = &h.contigs[rid];
         if known.get(&c.name) != Some(&c.len) {
@@ -1334,7 +1370,7 @@ fn homes(mut away: Vec<(usize, usize, usize)>, loci: &[catalog::Locus], h: &inpu
         if s >= e {
             continue;
         }
-        let w = input::fasta_region(reference, &c.name, s, e)?;
+        let w = fasta.region(&c.name, s, e)?;
         let back = revcomp(&w);
         if loci[i].repeats().any(|r| r.seq.len() > 1 && unit_run(&w, &r.seq).max(unit_run(&back, &r.seq)) >= HOME_RUN) {
             good.push((rid, a, b + 1));
@@ -1551,7 +1587,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
     let mut rescued = vec![0usize; loci.len()];
     // reads of all loci in one pass; a read goes to every locus window it overlaps
     let rids: Vec<usize> = regions.iter().map(|rg| h.contigs.iter().position(|c| c.name == rg.contig).unwrap_or(usize::MAX)).collect();
-    let seen = input::reads_in(o.input, Some(o.reference), &regions, mates, o.threads, |r| {
+    let seen = input::reads_in(o.input, Some(o.reference), &regions, input::Take { mates, quals: false }, o.threads, |r| {
         if r.flags & (FLAG_SECONDARY | FLAG_SUPPL | FLAG_DUP | FLAG_QCFAIL) != 0 {
             dropped += 1;
             return;
@@ -1590,7 +1626,7 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
     if !homes.is_empty() {
         let at: Vec<Region> = homes.iter().map(|x| Region { contig: h.contigs[x.0].name.clone(), start: x.1, end: x.2 }).collect();
         runlog::decision("repeats_reads", "homes", &at.iter().map(|x| format!("{}:{}-{}", x.contig, x.start + 1, x.end)).collect::<Vec<_>>().join(" "), "mates of reads at a locus lie there and the reference holds its unit", json!({"places": at.len()}));
-        far_seen = input::reads_in(o.input, Some(o.reference), &at, true, o.threads, |r| {
+        far_seen = input::reads_in(o.input, Some(o.reference), &at, input::Take { mates: true, quals: false }, o.threads, |r| {
             if r.flags & (FLAG_SECONDARY | FLAG_SUPPL | FLAG_DUP | FLAG_QCFAIL) != 0 {
                 dropped += 1;
                 return;
@@ -1607,10 +1643,12 @@ pub fn run(o: &Options) -> Result<RepeatsResult, crate::errors::Fail> {
     step.end(json!({"records": seen + far_seen, "dropped_secondary_supplementary_duplicate_qcfail": dropped, "reads_per_locus": per.iter().map(|v| v.len()).collect::<Vec<_>>(), "reads_by_mate_per_locus": rescued}));
 
     let step = runlog::begin("repeats_call");
+    let no_ref = |e| ("LO-E017", format!("{}: {e}", o.reference));
+    let fasta = input::Fasta::open(o.reference).map_err(no_ref)?;
     let mut refwins = vec![];
     for (l, n) in loci.iter().zip(&names) {
         let ws = l.start.saturating_sub(WINDOW);
-        let w = input::fasta_region(o.reference, n, ws, l.end + WINDOW).map_err(|e| ("LO-E017", format!("{}: {e}", o.reference)))?;
+        let w = fasta.region(n, ws, l.end + WINDOW).map_err(no_ref)?;
         refwins.push((ws, w));
     }
     let adrift: Vec<Vec<bool>> = loci.iter().zip(&refwins).zip(&per).zip(&mate_in).map(|(((l, (ws, w)), r), m)| adrift(l, w, *ws, r, m)).collect();
@@ -2051,6 +2089,33 @@ mod tests {
         assert_eq!(without.ci.unwrap()[1], [8, 8]);
         assert!(with.ci.unwrap()[1][1] > 8);
         assert_eq!(lev(b"AAAAGAAAAG", b"AAAGGAAAGG"), 2);
+    }
+
+    #[test]
+    fn the_bit_vectors_match_the_cells() {
+        let mut x: u64 = 777;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for k in 0..2000 {
+            let n = [8, 20, 33, 63, 64][k % 5];
+            let base: Vec<u8> = (0..n).map(|_| b"ACGTN"[rnd() as usize % if k % 7 == 0 { 5 } else { 4 }]).collect();
+            // pieces of the anchor among random bases, some of them changed
+            let mut read = vec![];
+            while read.len() < 150 {
+                let from = rnd() as usize % n;
+                for &b in &base[from..] {
+                    if rnd() % 12 > 0 {
+                        read.push(if rnd() % 12 == 0 { b"ACGTN"[rnd() as usize % 5] } else { b });
+                    }
+                }
+                read.push(b"ACGT"[rnd() as usize % 4]);
+            }
+            assert_eq!(edit_ends(&read, &base), edit_ends_by_cell(&read, &base));
+        }
     }
 
     #[test]

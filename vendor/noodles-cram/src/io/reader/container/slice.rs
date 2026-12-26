@@ -41,6 +41,27 @@ impl<'c> Slice<'c> {
     pub fn decode_blocks(
         &self,
     ) -> io::Result<(Cow<'c, [u8]>, Vec<(block::ContentId, Cow<'c, [u8]>)>)> {
+        self.decode_blocks_except(None)
+    }
+
+    /// Reads and decodes the slice data blocks, leaving out the block of the quality scores.
+    ///
+    /// Its place is taken by as many zeros, i.e., the records have quality scores of 0. This falls
+    /// back to decoding all blocks when another data series or a tag shares the block. The
+    /// checksums of all blocks are validated either way.
+    #[allow(clippy::type_complexity)]
+    pub fn decode_blocks_without_quality_scores(
+        &self,
+        compression_header: &CompressionHeader,
+    ) -> io::Result<(Cow<'c, [u8]>, Vec<(block::ContentId, Cow<'c, [u8]>)>)> {
+        self.decode_blocks_except(compression_header.quality_scores_block_content_id())
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn decode_blocks_except(
+        &self,
+        skip: Option<block::ContentId>,
+    ) -> io::Result<(Cow<'c, [u8]>, Vec<(block::ContentId, Cow<'c, [u8]>)>)> {
         let mut src = self.src;
 
         let block = read_block_as(&mut src, ContentType::CoreData)?;
@@ -50,6 +71,14 @@ impl<'c> Slice<'c> {
         let external_data_srcs = (0..external_data_block_count)
             .map(|_| {
                 let block = read_block_as(&mut src, ContentType::ExternalData)?;
+
+                if Some(block.content_id) == skip {
+                    return Ok((
+                        block.content_id,
+                        Cow::from(vec![0; block.uncompressed_size]),
+                    ));
+                }
+
                 block.decode().map(|src| (block.content_id, src))
             })
             .collect::<io::Result<_>>()?;

@@ -111,21 +111,22 @@ fn tie_order() -> bool {
     std::env::var("LOCI_STR_TIE_ORDER").map(|v| v != "0").unwrap_or(true)
 }
 
-fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>], rev: Option<usize>) -> Vec<Vec<Cell>> {
+/// cheapest cell per state after the whole stretch is read. The successors of a state are worked
+/// out once and two columns are kept: asking the graph at every cell and keeping every column was
+/// a seventh of a repeats run (callgrind, 1000G HG00189)
+fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>], rev: Option<usize>) -> Vec<Cell> {
     let n = g.end() + 1;
-    let blank = Cell { cost: INF, copies: [0; 4] };
-    let mut d = vec![vec![blank.clone(); n]; seq.len() + 1];
+    // per state the next states, with the repeat whose unit is then complete
+    let next: Vec<Vec<(usize, Option<usize>)>> = (0..g.end()).map(|s| g.next(s).into_iter().map(|(t, done)| (t, rep_index[g.seg[s]].filter(|&k| done && k < 4))).collect()).collect();
+    let mut cur = vec![Cell { cost: INF, copies: [0; 4] }; n];
+    let mut nx = cur.clone();
     for &s in init {
-        d[0][s].cost = 0;
+        cur[s].cost = 0;
     }
-    let bump = |c: &Cell, s: usize, done: bool| {
-        let mut x = c.clone();
-        if done {
-            if let Some(k) = rep_index[g.seg[s]] {
-                if k < 4 {
-                    x.copies[k] += 1;
-                }
-            }
+    let bump = |copies: &[u32; 4], done: Option<usize>| {
+        let mut x = *copies;
+        if let Some(k) = done {
+            x[k] += 1;
         }
         x
     };
@@ -134,14 +135,17 @@ fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>], rev: 
         for _ in 0..4 {
             let mut changed = false;
             for s in 0..g.end() {
-                if d[p][s].cost >= INF {
+                if cur[s].cost >= INF {
                     continue;
                 }
-                for (t, done) in g.next(s) {
-                    let c = d[p][s].cost + 1;
-                    let x = bump(&d[p][s], s, done);
-                    if better(c, &x.copies, &d[p][t], rev) {
-                        d[p][t] = Cell { cost: c, copies: x.copies };
+                for &(t, done) in &next[s] {
+                    let c = cur[s].cost + 1;
+                    if c > cur[t].cost {
+                        continue;
+                    }
+                    let copies = bump(&cur[s].copies, done);
+                    if better(c, &copies, &cur[t], rev) {
+                        cur[t] = Cell { cost: c, copies };
                         changed = true;
                     }
                 }
@@ -154,26 +158,30 @@ fn run(g: &Graph, seq: &[u8], init: &[usize], rep_index: &[Option<usize>], rev: 
             break;
         }
         let b = seq[p];
+        nx.fill(Cell { cost: INF, copies: [0; 4] });
         for s in 0..g.end() {
-            if d[p][s].cost >= INF {
+            let here = &cur[s];
+            if here.cost >= INF {
                 continue;
             }
-            let here = d[p][s].clone();
             // insertion: read a base, stay
-            if better(here.cost + 1, &here.copies, &d[p + 1][s], rev) {
-                d[p + 1][s] = Cell { cost: here.cost + 1, copies: here.copies };
+            if better(here.cost + 1, &here.copies, &nx[s], rev) {
+                nx[s] = Cell { cost: here.cost + 1, copies: here.copies };
             }
-            let m = if fits(g.letter[s], b) { 0 } else { 1 };
-            for (t, done) in g.next(s) {
-                let c = here.cost + m;
-                let x = bump(&here, s, done);
-                if better(c, &x.copies, &d[p + 1][t], rev) {
-                    d[p + 1][t] = Cell { cost: c, copies: x.copies };
+            let c = here.cost + if fits(g.letter[s], b) { 0 } else { 1 };
+            for &(t, done) in &next[s] {
+                if c > nx[t].cost {
+                    continue;
+                }
+                let copies = bump(&here.copies, done);
+                if better(c, &copies, &nx[t], rev) {
+                    nx[t] = Cell { cost: c, copies };
                 }
             }
         }
+        std::mem::swap(&mut cur, &mut nx);
     }
-    d
+    cur
 }
 
 fn segs_of(segments: &[Segment]) -> (Vec<Spec>, Vec<Option<usize>>) {
@@ -199,7 +207,7 @@ pub fn spanning(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
     let (s, idx) = segs_of(segments);
     let g = Graph::new(&s);
     let d = run(&g, seq, &g.entry(0), &idx, None);
-    let c = &d[seq.len()][g.end()];
+    let c = &d[g.end()];
     let nrep = idx.iter().flatten().count();
     (c.cost < INF).then(|| Parse { copies: c.copies[..nrep].to_vec(), cost: c.cost, open: None })
 }
@@ -214,9 +222,8 @@ fn free_end(segments: &[Segment], seq: &[u8], backwards: bool) -> Option<Parse> 
     let g = Graph::new(&s);
     let nrep = idx.iter().flatten().count();
     let d = run(&g, seq, &g.entry(0), &idx, (backwards && tie_order()).then_some(nrep.min(4)));
-    let row = &d[seq.len()];
     // the cheapest end; on a tie the one furthest into the structure
-    let (best, cell) = row.iter().enumerate().take(g.end()).min_by(|a, b| a.1.cost.cmp(&b.1.cost).then(b.0.cmp(&a.0)))?;
+    let (best, cell) = d.iter().enumerate().take(g.end()).min_by(|a, b| a.1.cost.cmp(&b.1.cost).then(b.0.cmp(&a.0)))?;
     if cell.cost >= INF {
         return None;
     }
@@ -246,6 +253,12 @@ pub fn from_right(segments: &[Segment], seq: &[u8]) -> Option<Parse> {
 
 /// a read made of one repeat unit only (any start in the unit): edit cost against it
 pub fn in_repeat(unit: &[u8], seq: &[u8]) -> u32 {
+    in_repeat_within(unit, seq, INF)
+}
+
+/// the same, given up as soon as the cost is certain to exceed `limit` (then any value over it):
+/// most reads near a locus do not lie in the repeat and show it after a few dozen bases
+pub fn in_repeat_within(unit: &[u8], seq: &[u8], limit: u32) -> u32 {
     if unit.is_empty() || !irr_dp() {
         return in_repeat_graph(unit, seq);
     }
@@ -277,6 +290,10 @@ pub fn in_repeat(unit: &[u8], seq: &[u8]) -> u32 {
         if p == seq.len() {
             break;
         }
+        // no step lowers the cost
+        if limit < INF && cur.iter().all(|&c| c > limit) {
+            return INF;
+        }
         nx.iter_mut().for_each(|x| *x = INF);
         for s in 0..u {
             if cur[s] >= INF {
@@ -302,7 +319,7 @@ fn in_repeat_graph(unit: &[u8], seq: &[u8]) -> u32 {
     let g = Graph::new(&s);
     let all: Vec<usize> = (0..unit.len()).collect();
     let d = run(&g, seq, &all, &[Some(0)], None);
-    d[seq.len()].iter().take(g.end()).map(|c| c.cost).min().unwrap_or(INF)
+    d.iter().take(g.end()).map(|c| c.cost).min().unwrap_or(INF)
 }
 
 #[cfg(test)]
@@ -365,7 +382,12 @@ mod tests {
                         }
                     })
                     .collect();
-                assert_eq!(in_repeat(unit.as_bytes(), &seq), in_repeat_graph(unit.as_bytes(), &seq), "{unit} {}", String::from_utf8_lossy(&seq));
+                let cost = in_repeat_graph(unit.as_bytes(), &seq);
+                assert_eq!(in_repeat(unit.as_bytes(), &seq), cost, "{unit} {}", String::from_utf8_lossy(&seq));
+                for limit in [0, 1, n as u32 / 12] {
+                    let c = in_repeat_within(unit.as_bytes(), &seq, limit);
+                    assert!(if cost <= limit { c == cost } else { c > limit });
+                }
             }
         }
     }

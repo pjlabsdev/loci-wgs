@@ -15,7 +15,10 @@ pub fn decode(src: &mut &[u8], dst: &mut [u8]) -> io::Result<()> {
     let cumulative_frequencies = build_cumulative_frequencies(&frequencies);
 
     let cumulative_frequencies_symbols_table =
-        build_cumulative_frequencies_symbols_table(&cumulative_frequencies);
+        build_cumulative_frequencies_symbols_table(&frequencies, &cumulative_frequencies);
+
+    // Frequency and cumulative frequency side by side: one lookup per symbol.
+    let steps = build_steps(&frequencies, &cumulative_frequencies);
 
     let mut states = read_states(src)?;
     let mut prev_syms = [0; STATE_COUNT];
@@ -23,42 +26,57 @@ pub fn decode(src: &mut &[u8], dst: &mut [u8]) -> io::Result<()> {
     let [chunk_0, chunk_1, chunk_2, chunk_3, chunk_4] = split_chunks(dst);
     let chunks = chunk_0.iter_mut().zip(chunk_1).zip(chunk_2).zip(chunk_3);
 
-    for (((d0, d1), d2), d3) in chunks {
-        let dsts = [d0, d1, d2, d3];
-
-        for (state, (prev_sym, d)) in states.iter_mut().zip(prev_syms.iter_mut().zip(dsts)) {
-            let i = usize::from(*prev_sym);
-            let f = state_cumulative_frequency(*state);
-            let sym = cumulative_frequencies_symbols_table[i][usize::from(f)];
-
-            *d = sym;
-
-            let j = usize::from(sym);
-            *state = state_step(*state, frequencies[i][j], cumulative_frequencies[i][j]);
-            *state = state_renormalize(*state, src)?;
-
-            *prev_sym = sym;
-        }
-    }
-
-    let mut state = states[3];
-    let mut prev_sym = prev_syms[3];
-
-    for d in chunk_4 {
-        let i = usize::from(prev_sym);
-        let f = state_cumulative_frequency(state);
+    let mut next = |state: &mut u32, prev_sym: &mut u8| -> io::Result<u8> {
+        let i = usize::from(*prev_sym);
+        let f = state_cumulative_frequency(*state);
         let sym = cumulative_frequencies_symbols_table[i][usize::from(f)];
 
-        *d = sym;
+        let [frequency, cumulative_frequency] = steps[i][usize::from(sym)];
+        *state = state_step(*state, frequency, cumulative_frequency);
+        *state = state_renormalize(*state, src)?;
 
-        let j = usize::from(sym);
-        state = state_step(state, frequencies[i][j], cumulative_frequencies[i][j]);
-        state = state_renormalize(state, src)?;
+        *prev_sym = sym;
 
-        prev_sym = sym;
+        Ok(sym)
+    };
+
+    let [s0, s1, s2, s3] = &mut states;
+    let [p0, p1, p2, p3] = &mut prev_syms;
+
+    for (((d0, d1), d2), d3) in chunks {
+        *d0 = next(s0, p0)?;
+        *d1 = next(s1, p1)?;
+        *d2 = next(s2, p2)?;
+        *d3 = next(s3, p3)?;
+    }
+
+    for d in chunk_4 {
+        *d = next(s3, p3)?;
     }
 
     Ok(())
+}
+
+fn build_steps(
+    frequencies: &Frequencies,
+    cumulative_frequencies: &CumulativeFrequencies,
+) -> Box<[[[u16; 2]; ALPHABET_SIZE]; ALPHABET_SIZE]> {
+    let mut steps: Box<[[[u16; 2]; ALPHABET_SIZE]; ALPHABET_SIZE]> =
+        vec![[[0; 2]; ALPHABET_SIZE]; ALPHABET_SIZE]
+            .try_into()
+            .unwrap();
+
+    for ((step, f), g) in steps
+        .iter_mut()
+        .zip(frequencies)
+        .zip(cumulative_frequencies)
+    {
+        for ((s, &f), &g) in step.iter_mut().zip(f).zip(g) {
+            *s = [f, g];
+        }
+    }
+
+    steps
 }
 
 fn read_frequencies(src: &mut &[u8]) -> io::Result<Frequencies> {
@@ -104,12 +122,19 @@ fn build_cumulative_frequencies(frequencies: &Frequencies) -> CumulativeFrequenc
 }
 
 pub fn build_cumulative_frequencies_symbols_table(
+    frequencies: &Frequencies,
     cumulative_freqs: &CumulativeFrequencies,
 ) -> Box<CumulativeFrequenciesSymbolsTable> {
-    let mut tables = Box::new([[0; 4096]; 256]);
+    let mut tables: Box<CumulativeFrequenciesSymbolsTable> =
+        vec![[0; 4096]; ALPHABET_SIZE].try_into().unwrap();
 
-    for (table, cumulative_freqs) in tables.iter_mut().zip(cumulative_freqs) {
-        *table = order_0::build_cumulative_frequencies_symbols_table(cumulative_freqs);
+    for ((table, freqs), cumulative_freqs) in
+        tables.iter_mut().zip(frequencies).zip(cumulative_freqs)
+    {
+        // A valid stream never enters a context without frequencies.
+        if freqs.iter().any(|&f| f > 0) {
+            order_0::fill_cumulative_frequencies_symbols_table(cumulative_freqs, table);
+        }
     }
 
     tables

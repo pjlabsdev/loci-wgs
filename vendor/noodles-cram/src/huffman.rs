@@ -1,56 +1,54 @@
-use std::{collections::HashMap, io};
+#[cfg(test)]
+use std::collections::HashMap;
+use std::io;
 
 use crate::io::BitReader;
 
+#[cfg(test)]
 type CodeBook = HashMap<i32, (i32, u32)>;
 
-pub struct CanonicalHuffmanDecoder {
-    code_book_by_len: HashMap<u32, Vec<(i32, i32)>>,
-    sorted_lens: Vec<u32>,
+/// Decodes one symbol of a canonical Huffman code.
+///
+/// The codes of a length are consecutive numbers given out in the order of the symbols, so neither
+/// a code book nor memory is needed.
+pub struct CanonicalHuffmanDecoder<'a> {
+    alphabet: &'a [i32],
+    bit_lens: &'a [u32],
 }
 
-impl CanonicalHuffmanDecoder {
-    pub fn new(alphabet: &[i32], bit_lens: &[u32]) -> Self {
-        let code_book = build_canonical_code_book(alphabet, bit_lens);
-
-        let mut code_book_by_len = HashMap::new();
-
-        for (symbol, (code, len)) in code_book {
-            let entries = code_book_by_len.entry(len).or_insert_with(Vec::new);
-            entries.push((symbol, code));
-        }
-
-        let sorted_lens = {
-            let mut lens: Vec<_> = code_book_by_len.keys().copied().collect();
-            lens.sort_unstable();
-            lens
-        };
-
-        Self {
-            code_book_by_len,
-            sorted_lens,
-        }
+impl<'a> CanonicalHuffmanDecoder<'a> {
+    pub fn new(alphabet: &'a [i32], bit_lens: &'a [u32]) -> Self {
+        Self { alphabet, bit_lens }
     }
 
     pub fn decode(&self, reader: &mut BitReader<'_>) -> io::Result<i32> {
+        let pairs = || self.alphabet.iter().zip(self.bit_lens);
+
         let mut prev_len = 0;
         let mut input_code = 0;
+        let mut first_code = 0;
+        let mut next_len = pairs().map(|(_, &len)| len).min();
 
-        for &len in &self.sorted_lens {
-            input_code <<= len - prev_len;
+        while let Some(len) = next_len {
+            input_code = (input_code << (len - prev_len)) | reader.read_i32(len - prev_len)?;
+            first_code <<= len - prev_len;
 
-            let b = reader.read_i32(len - prev_len)?;
-            input_code |= b;
+            let symbols = || pairs().filter(move |&(_, &n)| n == len).map(|(&symbol, _)| symbol);
+            let mut count = 0;
 
-            let entry = self.code_book_by_len[&len]
-                .iter()
-                .find(|(_, code)| input_code == *code);
+            for symbol in symbols() {
+                let rank = symbols().filter(|&other| other < symbol).count() as i32;
 
-            if let Some((symbol, _)) = entry {
-                return Ok(*symbol);
+                if input_code == first_code + rank {
+                    return Ok(symbol);
+                }
+
+                count += 1;
             }
 
+            first_code += count;
             prev_len = len;
+            next_len = pairs().map(|(_, &n)| n).filter(|&n| n > len).min();
         }
 
         Err(io::Error::new(
@@ -60,6 +58,7 @@ impl CanonicalHuffmanDecoder {
     }
 }
 
+#[cfg(test)]
 fn build_canonical_code_book(alphabet: &[i32], bit_lens: &[u32]) -> CodeBook {
     let sorted_alphabet = {
         let mut pairs: Vec<_> = alphabet.iter().zip(bit_lens.iter()).collect();
@@ -122,5 +121,23 @@ mod tests {
         assert_eq!(code_book[&68], (0b110, 3));
         assert_eq!(code_book[&69], (0b1110, 4));
         assert_eq!(code_book[&70], (0b1111, 4));
+    }
+
+    #[test]
+    fn test_decode_with_every_code() -> io::Result<()> {
+        // symbols out of order, lengths with gaps
+        let symbols = [9, -1, 70, 65, 66, 3, 8];
+        let bit_lens = [2, 5, 4, 2, 4, 5, 2];
+
+        for (&symbol, (code, len)) in symbols
+            .iter()
+            .zip(symbols.map(|s| build_canonical_code_book(&symbols, &bit_lens)[&s]))
+        {
+            let data = [(code << (8 - len)) as u8];
+            let decoder = CanonicalHuffmanDecoder::new(&symbols, &bit_lens);
+            assert_eq!(decoder.decode(&mut BitReader::new(&data[..]))?, symbol);
+        }
+
+        Ok(())
     }
 }

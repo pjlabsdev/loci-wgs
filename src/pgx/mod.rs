@@ -596,14 +596,24 @@ fn call_gene(g: &defs::Gene, reads: &[Kept], refwin: &[u8], wstart: usize, copie
     };
     // the same, but a haplotype that is reference at a position may carry another allele there
     // at the cost NOVEL; what that gains over `score` is added to each pair
-    let novel = novel_variants();
-    let gain = |i: usize, j: usize| -> f64 {
-        if !novel {
-            return 0.0;
-        }
-        let (a, b) = (&g.alleles[i], &g.alleles[j]);
-        gls.iter().enumerate().map(|(v, gl)| novel_gain(gl, &a.allows[v], &b.allows[v])).sum()
+    // At a position the named alleles allow only a few different sets: worked out once per pair of
+    // sets instead of per pair of alleles (a third of a run, callgrind, 1000G HG01510)
+    let gains: Vec<(Vec<usize>, Vec<Vec<f64>>)> = if novel_variants() {
+        gls.iter().enumerate().map(|(v, gl)| {
+            let mut sets: Vec<&Vec<usize>> = vec![];
+            let of = g.alleles.iter().map(|a| {
+                let x = &a.allows[v];
+                sets.iter().position(|y| *y == x).unwrap_or_else(|| {
+                    sets.push(x);
+                    sets.len() - 1
+                })
+            }).collect();
+            (of, sets.iter().map(|a| sets.iter().map(|b| novel_gain(gl, a, b)).collect()).collect())
+        }).collect()
+    } else {
+        vec![]
     };
+    let gain = |i: usize, j: usize| -> f64 { gains.iter().map(|(of, t)| t[of[i]][of[j]]).sum() };
     let combination = COMBINATION.contains(&g.name.as_str());
     let mut all: Vec<(f64, usize, usize)> = vec![];
     // copies of the first allele of each pair (with more than two copies)
@@ -945,7 +955,7 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
     let rids: Vec<usize> = regions.iter().map(|rg| h.contigs.iter().position(|c| c.name == rg.contig).unwrap_or(usize::MAX)).collect();
     let mut per: Vec<Vec<Kept>> = vec![vec![]; genes.len()];
     let (mut dropped, mut low_mapq) = (0u64, 0u64);
-    let seen = input::for_each_read_in(o.input, Some(o.reference), &read_regions, o.threads, |r| {
+    let seen = input::reads_in(o.input, Some(o.reference), &read_regions, input::Take { mates: false, quals: false }, o.threads, |r| {
         if r.flags & (FLAG_SECONDARY | FLAG_SUPPL | FLAG_DUP | FLAG_QCFAIL) != 0 {
             dropped += 1;
             return;
@@ -968,9 +978,11 @@ pub fn run(o: &Options) -> Result<PgxResult, crate::errors::Fail> {
     step.end(json!({"records": seen, "dropped_secondary_supplementary_duplicate_qcfail": dropped, "dropped_low_mapq": low_mapq, "reads_per_gene": per.iter().map(|v| v.len()).collect::<Vec<_>>()}));
     let step = runlog::begin("pgx_call");
     let mut out = vec![];
+    let no_ref = |e| ("LO-E017", format!("{}: {e}", o.reference));
+    let fasta = input::Fasta::open(o.reference).map_err(no_ref)?;
     for ((g, rg), reads) in genes.iter().zip(&regions).zip(&per) {
         let ws = rg.start.saturating_sub(FLANK + 50);
-        let w = input::fasta_region(o.reference, &rg.contig, ws, rg.end + FLANK + 50).map_err(|e| ("LO-E017", format!("{}: {e}", o.reference)))?;
+        let w = fasta.region(&rg.contig, ws, rg.end + FLANK + 50).map_err(no_ref)?;
         let cn = if g.name == "CYP2D6" && d6_rid.is_some() { cyp2d6::copy_number(&d6_counts) } else { None };
         // copies with the CYP2D6 body; LOCI_PGX_CYP2D6_HYBRID=0: at most two, as before (the
         // hybrids *36+*10 and *68+*4 then count as a third copy, and *10x2 or *4x2 lost trios)

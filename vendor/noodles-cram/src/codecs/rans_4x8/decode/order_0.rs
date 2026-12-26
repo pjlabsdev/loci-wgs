@@ -94,21 +94,30 @@ pub(super) fn build_cumulative_frequencies(frequencies: &Frequencies) -> Cumulat
     cumulative_frequencies
 }
 
-pub(super) fn build_cumulative_frequencies_symbols_table(
+fn build_cumulative_frequencies_symbols_table(
     cumulative_freqs: &CumulativeFrequencies,
 ) -> CumulativeFrequenciesSymbolsTable {
     let mut table = [0; 4096];
-    let mut sym = 0;
-
-    for (f, g) in (0u16..).zip(&mut table) {
-        while sym < u8::MAX && f >= cumulative_freqs[usize::from(sym + 1)] {
-            sym += 1;
-        }
-
-        *g = sym;
-    }
-
+    fill_cumulative_frequencies_symbols_table(cumulative_freqs, &mut table);
     table
+}
+
+pub(super) fn fill_cumulative_frequencies_symbols_table(
+    cumulative_freqs: &CumulativeFrequencies,
+    table: &mut CumulativeFrequenciesSymbolsTable,
+) {
+    let mut start = 0;
+
+    for sym in 0..=u8::MAX {
+        let end = cumulative_freqs
+            .get(usize::from(sym) + 1)
+            .map_or(table.len(), |&f| usize::from(f).min(table.len()));
+
+        if start < end {
+            table[start..end].fill(sym);
+            start = end;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,5 +169,33 @@ mod tests {
         expected[usize::from(b's')..].fill(11);
 
         assert_eq!(build_cumulative_frequencies(&frequencies), expected);
+    }
+
+    #[test]
+    fn test_build_cumulative_frequencies_symbols_table() {
+        let mut frequencies = [0; ALPHABET_SIZE];
+        frequencies[3] = 5;
+        frequencies[4] = 1000;
+        frequencies[200] = 2;
+        frequencies[255] = 3000;
+
+        for total_short in [false, true] {
+            if total_short {
+                frequencies[255] = 0;
+            }
+
+            let cumulative_frequencies = build_cumulative_frequencies(&frequencies);
+            let actual = build_cumulative_frequencies_symbols_table(&cumulative_frequencies);
+
+            let mut sym = 0;
+
+            for (f, &g) in (0u16..).zip(&actual) {
+                while sym < u8::MAX && f >= cumulative_frequencies[usize::from(sym + 1)] {
+                    sym += 1;
+                }
+
+                assert_eq!(g, sym);
+            }
+        }
     }
 }
